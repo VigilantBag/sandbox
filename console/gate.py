@@ -9,7 +9,8 @@ fixed set of operations on a fixed list of containers:
   GET  /top                   live process list of code_worker (docker top: read-only)
   GET  /hash?path=            SHA-256 of one regular file in code_worker's filesystem (read-only;
                               returns the hash, size and modification time, never the content)
-  POST /action?name=&op=      start | stop | restart one container
+  POST /action?name=&op=      start | stop | restart one container; reload (SIGHUP) for falco only, after the
+                              Rules tab saves its rules (Falco's own file watch can miss a replaced file)
 
 There is no generic Docker API proxy, so a bug in the web app cannot create, exec into or
 reconfigure containers, or reach any container outside the list.
@@ -298,6 +299,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path != "/action":
             return self.reply(404, {"error": "not found"})
         name, op = (q.get("name") or [""])[0], (q.get("op") or [""])[0]
+        if name == "falco" and op == "reload":
+            code, body = docker("POST", "/containers/falco/kill?signal=SIGHUP", 15)
+            print(f"[gate] {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} reload falco -> {code}", flush=True)
+            return self.reply(200 if code == 204 else 502, {"ok": code == 204, "docker": code})
         if name not in MANAGED or op not in OPS:
             return self.reply(400, {"error": "operation not allowed"})
         if name in SELF and op == "stop":

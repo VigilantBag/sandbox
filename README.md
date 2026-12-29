@@ -286,7 +286,7 @@ that entry and recreate `api`/`bridge_api` to revoke it without touching LibreCh
 - `write_file(path, content, encoding=text|base64, overwrite)`, `read_file(path, start_line, max_lines)`,
   `list_files(path)`, `get_file(path)`: files in and out of the `run_command` workspace for clients other
   than LibreChat. Text up to 900 KB goes in one bridge write; binary (base64) and larger files are sent in
-  pieces and joined in the workspace (up to `FILE_MAX_BYTES`, 20 MB). `get_file` returns images inline, text
+  pieces and joined in the workspace; one call carries about 3 MB of file, because MCP messages stop at 4 MB. `get_file` returns up to `FILE_MAX_BYTES` (20 MB). `get_file` returns images inline, text
   as text and anything else as an embedded resource (base64).
 
 ### Use it from any MCP client (no LibreChat needed)

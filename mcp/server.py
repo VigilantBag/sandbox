@@ -510,8 +510,9 @@ async def _read_bytes(instance: str, rel: str) -> bytes:
         "Create or replace a file in your run_command workspace (the folder run_command works in).\n"
         "USE THIS WHEN: you have text or a file on your side (code, data, a document) and want to use it in the sandbox.\n"
         "- encoding='text' (default): content is written as UTF-8 text exactly as given.\n"
-        f"- encoding='base64': content is base64 and is decoded first; use it for binary files (images, archives, PDFs). "
-        f"Up to {FILE_MAX_BYTES // (1024 * 1024)} MB.\n"
+        "- encoding='base64': content is base64 and is decoded first; use it for binary files (images, archives, PDFs). "
+        "One call carries about 3 MB of file (MCP messages stop at 4 MB); for bigger files download them inside the sandbox "
+        "with run_command, or write parts (a.part1, a.part2) and join them with run_command (cat a.part* > a).\n"
         "- path is relative to the workspace, for example 'data/input.csv'; missing folders are created.\n"
         "RETURNS: the path and its size in bytes."
     ),

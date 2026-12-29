@@ -37,7 +37,7 @@ KILL_RULES = [r for r in os.environ.get("KILL_RULES", (
 
 CC_RE = re.compile(r"^[a-z]{2}$")
 DOMAIN_RE = re.compile(r"^(\*\.)?(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$")
-PROG_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
+PROG_RE = re.compile(r"^[A-Za-z0-9._+-]{1,15}$")      # Falco's proc.name is the kernel's comm: 15 characters at most
 PATH_RE = re.compile(r"^/[A-Za-z0-9._/+-]{0,250}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9 ._()-]{1,60}$")
 RULE_NAME_RE = re.compile(r"^- rule: (.+?)\s*$", re.M)
@@ -178,7 +178,8 @@ def clean_rule(r: dict) -> dict:
     if kind == "program":
         bad = [v for v in vals if not PROG_RE.match(v)]
         if bad:
-            raise RuleError(f"rule '{name}': '{bad[0]}' is not a program name (for example nmap or socat)")
+            raise RuleError(f"rule '{name}': '{bad[0]}' is not a program name (for example nmap or socat; "
+                            "at most 15 characters, which is all the kernel keeps of a program's name)")
     elif kind == "connect":
         out = []
         for v in vals:

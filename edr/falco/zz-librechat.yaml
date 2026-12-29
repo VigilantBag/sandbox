@@ -3,6 +3,9 @@ json_output: true
 json_include_output_property: true
 json_include_tags_property: true
 priority: notice
+# every rule that matches an event fires (Falco's default is only the first): the telemetry rules match every
+# process start in the worker, and would otherwise hide the Sandbox Console's own detections on the same events
+rule_matching: all
 # falcoctl keeps /etc/falco/managed/falco_rules.yaml current (falco-rules:5, checked every 6h);
 # Falco hot-reloads rules when they change.
 rules_files:

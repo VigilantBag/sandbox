@@ -109,7 +109,15 @@ RULES_DIR="${RULES_DIR:-/rules}"
 user_list() { [ -r "$RULES_DIR/$1" ] && grep -E "$2" "$RULES_DIR/$1" | tr '\n' ' ' || true; }
 geo_countries() { echo $BLOCK_COUNTRIES $(user_list block-countries.txt '^[a-z]{2}$') | tr ' ' '\n' | sort -u | tr '\n' ' '; }
 geo_asns() { echo ${BLOCK_ASNS:-} $(user_list block-asns.txt '^[0-9]{1,10}$') | tr ' ' '\n' | sort -u | tr '\n' ' '; }
-rules_sig() { cat "$RULES_DIR"/block-countries.txt "$RULES_DIR"/block-asns.txt "$RULES_DIR"/block-nets.txt 2>/dev/null | md5sum; }
+# Change check with shell built-ins only (test -nt): no process every 10 s, so the console's process view and
+# Falco's telemetry are not flooded by this loop.
+RULES_STAMP=/run/rules.stamp
+rules_changed() {
+  for f in block-countries.txt block-asns.txt block-nets.txt; do
+    [ "$RULES_DIR/$f" -nt "$RULES_STAMP" ] && return 0
+  done
+  return 1
+}
 apply_user_nets() {
   nets=$(user_list block-nets.txt '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$' | tr ' ' '\n' | grep -v '^172\.31\.250\.' | grep . | paste -sd, -)
   { echo "flush set ip geo_block user_nets"
@@ -167,8 +175,9 @@ refresh_geo() {
   rm -rf "$dir"
 }
 
+stamp_rules() { touch -d "@$(( $(date +%s) - 1 ))" "$RULES_STAMP"; }   # a second back: a save within this second still counts
+stamp_rules
 apply_user_nets
-RULES_SIG=$(rules_sig)
 
 # Fail closed: the worker does not start until the country block is loaded.
 tries=0
@@ -292,9 +301,8 @@ while kill -0 "$WORKER" 2>/dev/null; do
   elapsed=$((elapsed + 10)); geo_elapsed=$((geo_elapsed + 10))
   if [ "$elapsed" -ge "$REFRESH" ]; then elapsed=0; refresh_public_ip || true; fi
   if [ "$geo_elapsed" -ge "$GEO_REFRESH" ]; then geo_elapsed=0; refresh_geo || true; fi
-  sig=$(rules_sig)
-  if [ "$sig" != "$RULES_SIG" ]; then
-    RULES_SIG="$sig"
+  if rules_changed; then
+    stamp_rules
     echo "[rules] the console's rules changed: applying" >&2
     apply_user_nets
     refresh_geo || echo "[rules] WARN: country/network lists could not be downloaded; the previous block stays and it is retried at the next change or daily refresh" >&2

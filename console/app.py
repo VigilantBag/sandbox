@@ -584,7 +584,11 @@ def rules_apply() -> dict:
     """After saving: code_dns reloads its lists now (the worker and Falco pick up their files on their own)."""
     out = {"dns": "", "firewall": "code_worker applies address and country blocks within about 10 seconds "
                                   "(country and network lists are downloaded first)",
-           "edr": "Falco reloads its rules within a few seconds; edr_responder reads its alert-only list at every event"}
+           "edr": ""}
+    code, data = gate("POST", "/action?name=falco&op=reload", 20)
+    out["edr"] = ("Falco is reloading its rules (a few seconds)" if code == 200 else
+                  f"Falco did not reload ({data.get('error') or data.get('docker') or code}); restart falco in Services") + \
+                 "; edr_responder reads its alert-only list at every event"
     try:
         req = urllib.request.Request(DNS_REFRESH, method="POST", data=b"")
         with urllib.request.urlopen(req, timeout=20) as r:
