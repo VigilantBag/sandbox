@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sandbox Console</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/console.css">
+</head>
+<body>
+<canvas id="starfield" aria-hidden="true"></canvas>
+
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" class="brand-mark" aria-hidden="true">
+      <circle cx="20" cy="20" r="17" class="bm-outer"/>
+      <circle cx="20" cy="20" r="11" class="bm-mid"/>
+      <circle cx="20" cy="20" r="5" class="bm-core"/>
+    </svg>
+    <div>
+      <div class="brand-name">Sandbox Console</div>
+      <div class="brand-sub">internet code sandbox · containment</div>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" data-tab="overview"><span class="k">1</span>Overview</button>
+    <button role="tab" data-tab="workspaces"><span class="k">2</span>Workspaces</button>
+    <button role="tab" data-tab="processes"><span class="k">3</span>Processes</button>
+    <button role="tab" data-tab="falco"><span class="k">4</span>Falco</button>
+    <button role="tab" data-tab="clamav"><span class="k">5</span>ClamAV</button>
+    <button role="tab" data-tab="network"><span class="k">6</span>Network</button>
+    <button role="tab" data-tab="services"><span class="k">7</span>Services</button>
+  </nav>
+  <div class="top-right">
+    <span id="live" class="live" title="Live event stream"><i></i><span>connecting</span></span>
+    <span id="clock" class="clock mono"></span>
+    <button id="theme" class="icon-btn" title="Light / dark" aria-label="Toggle light or dark theme">◐</button>
+    <button id="logout" class="icon-btn" title="Sign out" aria-label="Sign out">⏻</button>
+  </div>
+</header>
+
+<div id="alertbar" class="alertbar" hidden></div>
+
+<main id="main">
+  <!-- OVERVIEW -->
+  <section id="tab-overview" class="tab" data-tab="overview">
+    <div class="hero">
+      <div class="core-wrap panel">
+        <div class="panel-head"><h2>Containment core</h2><span id="core-verdict" class="verdict">—</span></div>
+        <canvas id="core" aria-label="Defense layers around the active workspaces"></canvas>
+        <div id="core-tip" class="core-tip" hidden></div>
+        <ul class="layer-legend" id="layer-legend"></ul>
+      </div>
+      <div class="kpis" id="kpis"></div>
+    </div>
+    <div class="grid-3">
+      <div class="panel">
+        <div class="panel-head"><h2>Live threat feed</h2><a href="#falco" class="link">All events →</a></div>
+        <ol id="ov-feed" class="feed compact"></ol>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Hot workspaces</h2><a href="#workspaces" class="link">All →</a></div>
+        <div id="ov-pods" class="pods mini"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Scanner</h2><a href="#clamav" class="link">ClamAV →</a></div>
+        <div id="ov-scan"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Sandbox events, last 48 hours</h2><div id="ov-legend" class="legend"></div></div>
+      <div id="ov-timeline" class="chart"></div>
+    </div>
+  </section>
+
+  <!-- WORKSPACES -->
+  <section id="tab-workspaces" class="tab" data-tab="workspaces" hidden>
+    <div class="grid-ws-head">
+      <div class="panel">
+        <div class="panel-head"><h2>Workspace volume</h2><span class="muted small">XFS · reflink</span></div>
+        <div id="ws-disk"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Lifecycle</h2></div>
+        <div id="ws-lifecycle" class="lifecycle"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Conversation workspaces</h2>
+        <div class="chips" id="ws-filter">
+          <button class="chip on" data-f="all">All</button>
+          <button class="chip" data-f="active">Active</button>
+          <button class="chip" data-f="idle">Idle</button>
+          <button class="chip" data-f="wiped">Wiped</button>
+          <button class="chip" data-f="flag">Quarantined</button>
+        </div>
+      </div>
+      <div id="ws-pods" class="pods"></div>
+    </div>
+  </section>
+
+  <!-- PROCESSES -->
+  <section id="tab-processes" class="tab" data-tab="processes" hidden>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Inside code_worker · live</h2>
+        <div class="chips" id="ps-filter">
+          <button class="chip on" data-ps="sandbox">Sandboxed commands</button>
+          <button class="chip" data-ps="all">Everything</button>
+          <span id="ps-meta" class="muted small"></span>
+        </div>
+      </div>
+      <div id="ps" class="ps"></div>
+    </div>
+    <div class="proc-layout">
+      <div class="panel runs-panel">
+        <div class="panel-head"><h2>Runs</h2>
+          <div class="chips"><button class="chip on" id="run-follow" title="Jump to each new run">Follow new</button></div></div>
+        <input class="search" id="run-q" placeholder="Filter by command, process or domain…" aria-label="Filter runs">
+        <ol id="runs" class="runs"></ol>
+      </div>
+      <div class="panel graph-panel">
+        <div class="panel-head"><h2 id="graph-title">Process graph</h2>
+          <div class="chips">
+            <button class="chip" id="g-plumb">Show sandbox plumbing</button>
+            <button class="chip" id="g-fit">Fit</button>
+          </div></div>
+        <div class="legend graph-legend">
+          <span><i style="background:var(--air)"></i>Process</span><span><i style="background:var(--signal)"></i>Network</span>
+          <span><i style="background:var(--warn)"></i>File written</span><span><i style="background:var(--ok)"></i>Delivered to chat</span>
+          <span><i style="background:var(--bad)"></i>Alert</span><span class="muted">Drag to pan · scroll to zoom · click a node</span>
+        </div>
+        <div id="graph" class="graph"></div>
+        <h2 class="sub-h">Timeline</h2>
+        <div id="gantt" class="gantt"></div>
+        <h2 class="sub-h">Submitted command</h2>
+        <div id="run-cmd"></div>
+      </div>
+    </div>
+    <div class="panel" id="hash-panel">
+      <div class="panel-head"><h2>File hashes · how common each one is</h2>
+        <div class="chips" id="hash-scope">
+          <button class="chip on" data-hs="exec">Programs and scripts</button>
+          <button class="chip" data-hs="file">Files written</button>
+          <button class="chip" data-hs="all">Everything</button>
+          <span id="hash-meta" class="muted small"></span>
+        </div></div>
+      <div class="kpis row" id="hash-kpis"></div>
+      <div id="hash-bar" class="hash-bar" role="img"></div>
+      <div class="grid-2">
+        <div><h2 class="sub-h">Uncommon and rare · latest first</h2><div class="files-wrap"><table class="files hash-list" id="hash-unusual"></table></div></div>
+        <div><h2 class="sub-h">Most common</h2><div class="files-wrap"><table class="files hash-list" id="hash-common"></table></div></div>
+      </div>
+      <p class="muted small">SHA-256, computed on this machine when a process starts (written files when it exits). Rare: seen in 1–2 runs. Common: 10+ runs or 3+ workspaces. Nothing is looked up online.</p>
+    </div>
+  </section>
+
+  <!-- FALCO -->
+  <section id="tab-falco" class="tab" data-tab="falco" hidden>
+    <div class="kpis row" id="falco-kpis"></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Events per hour, last 48 hours · <span id="falco-scope-note"></span></h2><div id="falco-legend" class="legend"></div></div>
+      <div id="falco-timeline" class="chart tall"></div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h2>Top rules, last 24 hours</h2></div>
+        <div id="falco-rules" class="bars"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Kill switch</h2><span class="muted small">edr_responder</span></div>
+        <ol id="falco-kills" class="timeline"></ol>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Live events</h2>
+        <div class="chips" id="feed-filter">
+          <button class="chip on" data-scope="sandbox">Sandbox only</button>
+          <button class="chip" data-scope="all">All containers</button>
+          <span class="sep"></span>
+          <button class="chip" data-min="Warning">Warning +</button>
+          <button class="chip" data-pause="1">Pause</button>
+        </div>
+      </div>
+      <ol id="falco-feed" class="feed"></ol>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Upload attempts from sessions</h2><span class="muted small">Falco rule “Sandbox file upload command”</span></div>
+      <ol id="falco-uploads" class="feed"></ol>
+    </div>
+  </section>
+
+  <!-- CLAMAV -->
+  <section id="tab-clamav" class="tab" data-tab="clamav" hidden>
+    <div class="grid-2 clam-top">
+      <div class="panel vault">
+        <div class="panel-head"><h2>Signature vault</h2>
+          <button class="btn" data-action="freshclam">Update signatures now</button></div>
+        <div id="clam-vault"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Workspace scanner</h2>
+          <button class="btn" data-action="scan">Scan now</button></div>
+        <div class="radar-wrap"><canvas id="radar"></canvas><div id="radar-info" class="radar-info"></div></div>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h2>Detections</h2></div>
+        <ol id="clam-detections" class="timeline"></ol>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Quarantine</h2><span class="muted small">files moved out of workspaces</span></div>
+        <div id="clam-quarantine" class="cells"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- NETWORK -->
+  <section id="tab-network" class="tab" data-tab="network" hidden>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h2>DNS filter</h2><span class="muted small">code_dns · since its last start</span></div>
+        <div id="dns"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Egress policy</h2><span class="muted small">enforced inside code_worker</span></div>
+        <ul class="policy" id="policy"></ul>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h2>Outbound connections by source, 24 h</h2><span class="muted small">Falco egress audit</span></div>
+        <div id="egress-who" class="bars"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Top destinations, 24 h</h2></div>
+        <div id="egress-dest" class="dest-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SERVICES -->
+  <section id="tab-services" class="tab" data-tab="services" hidden>
+    <div id="services"></div>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer" hidden aria-modal="true" role="dialog">
+  <div class="drawer-scrim" data-close></div>
+  <div class="drawer-panel">
+    <button class="icon-btn drawer-x" data-close aria-label="Close">✕</button>
+    <div id="drawer-body"></div>
+  </div>
+</aside>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="tooltip" class="tooltip" hidden></div>
+
+<script src="/console.js"></script>
+<script src="/processes.js"></script>
+</body>
+</html>

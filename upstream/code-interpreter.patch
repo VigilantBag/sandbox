@@ -1,0 +1,84 @@
+diff --git a/api/Dockerfile b/api/Dockerfile
+index d630c54..1c98320 100644
+--- a/api/Dockerfile
++++ b/api/Dockerfile
+@@ -181,6 +181,8 @@ RUN chmod +x ./entrypoint.sh /usr/local/bin/codeapi-hosted-app-launcher
+ # Inbound traffic defaults to port 8080; lifecycle/build hooks are served
+ # by the same app at /aws/lambda-microvms/runtime/v1/*.
+ # ============================================================================
++RUN mkdir -p /sandbox_api/.build && cp /usr/local/lib/anonymous-pipes.node /sandbox_api/.build/anonymous-pipes.node
++
+ FROM sandbox-build AS lambda-microvm-runner
+ 
+ COPY --from=package-builder /pkgs /pkgs
+diff --git a/docker-compose.yaml b/docker-compose.yaml
+index db517b4..ddfd01c 100644
+--- a/docker-compose.yaml
++++ b/docker-compose.yaml
+@@ -5,9 +5,11 @@ services:
+             dockerfile: service/Dockerfile
+             target: api
+         container_name: api
++        restart: unless-stopped
+         ports:
+             - 3112:3112
+         environment:
++            - JOB_TIMEOUT=${JOB_TIMEOUT:-1860000}
+             - LOCAL_MODE=${LOCAL_MODE:-true}
+             - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
+             - CODEAPI_BRIDGE_TOKEN=${CODEAPI_BRIDGE_TOKEN:-}
+@@ -63,7 +65,9 @@ services:
+             dockerfile: service/Dockerfile
+             target: worker
+         container_name: service-worker
++        restart: unless-stopped
+         environment:
++            - JOB_TIMEOUT=${JOB_TIMEOUT:-1860000}
+             - LOCAL_MODE=${LOCAL_MODE:-true}
+             - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
+             - CODEAPI_BRIDGE_TOKEN=${CODEAPI_BRIDGE_TOKEN:-}
+@@ -107,10 +111,12 @@ services:
+             dockerfile: service/Dockerfile.egress-gateway
+             target: production
+         container_name: egress_gateway
++        restart: unless-stopped
+         ports:
+             - 3190:3190
+         environment:
+             - SERVICE_NAME=egress-gateway
++            - JOB_TIMEOUT=${JOB_TIMEOUT:-1860000}
+             - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
+             - CODEAPI_EGRESS_LEDGER_REQUIRED=${CODEAPI_EGRESS_LEDGER_REQUIRED:-true}
+             - EGRESS_GATEWAY_PORT=3190
+@@ -133,9 +139,10 @@ services:
+             dockerfile: service/Dockerfile.tool-call-server
+             target: production
+         container_name: tool_call_server
++        restart: unless-stopped
+         environment:
+             - TOOL_CALL_SERVER_PORT=3033
+-            - TOOL_CALL_REQUEST_TIMEOUT=300000
++            - TOOL_CALL_REQUEST_TIMEOUT=1800000
+             - TOOL_CALL_SESSION_EXPIRY=600
+             - REDIS_HOST=redis
+             - REDIS_PORT=6379
+@@ -175,8 +182,8 @@ services:
+             - SANDBOX_JOB_GID_BASE=${SANDBOX_JOB_GID_BASE:-200000}
+             - SANDBOX_JOB_UID_COUNT=${SANDBOX_JOB_UID_COUNT:-}
+             - SANDBOX_WORKSPACE_REAPER_MAX_AGE_SECONDS=${SANDBOX_WORKSPACE_REAPER_MAX_AGE_SECONDS:-3600}
+-            - SANDBOX_RUN_TIMEOUT=300000
+-            - SANDBOX_RUN_CPU_TIME=300000
++            - SANDBOX_RUN_TIMEOUT=1800000
++            - SANDBOX_RUN_CPU_TIME=3600000
+             - SANDBOX_COMPILE_TIMEOUT=30000
+             - LAUNCHER_VCPUS=2
+             - LAUNCHER_RAM_MIB=2048
+@@ -234,7 +241,7 @@ services:
+             - redis_data:/data
+ 
+     minio:
+-        image: quay.io/minio/minio
++        image: cgr.dev/chainguard/minio:latest
+         container_name: minio
+         ports:
+             - ${CODEAPI_MINIO_PORT:-19000}:9000

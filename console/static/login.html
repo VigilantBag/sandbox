@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sandbox Console</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/console.css">
+</head>
+<body class="login-body">
+<main class="login-card">
+  <svg class="login-hatch" viewBox="0 0 200 200" aria-hidden="true">
+    <circle cx="100" cy="100" r="86" class="lh-ring lh-r1"/>
+    <circle cx="100" cy="100" r="68" class="lh-ring lh-r2"/>
+    <circle cx="100" cy="100" r="50" class="lh-ring lh-r3"/>
+    <g class="lh-bolts">
+      <circle cx="100" cy="22" r="4"/><circle cx="178" cy="100" r="4"/>
+      <circle cx="100" cy="178" r="4"/><circle cx="22" cy="100" r="4"/>
+    </g>
+    <circle cx="100" cy="100" r="22" class="lh-core"/>
+  </svg>
+  <h1>Sandbox Console</h1>
+  <p class="muted">Internet sandbox · Falco · ClamAV · DNS filter</p>
+  <form id="login" autocomplete="off">
+    <label for="pw">Console password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button type="submit" class="btn btn-primary btn-wide">Open the airlock</button>
+    <p id="err" class="login-err" role="alert"></p>
+  </form>
+  <p class="muted small">Password: <code>CONSOLE_PASSWORD</code> in <code>attached/console/.env</code> on the computer that runs the Sandbox</p>
+</main>
+<script src="/login.js"></script>
+</body>
+</html>

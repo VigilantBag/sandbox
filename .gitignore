@@ -1,0 +1,12 @@
+# secrets (generated per install; see README)
+.env
+**/.env
+# runtime / build leftovers
+__pycache__/
+*.pyc
+*.tmp
+*.log
+# never tracked
+.ruff_cache/
+*.bak*
+dns/local-blocklist.txt

@@ -1,0 +1,246 @@
+# EDR / anti-malware for the internet-only code worker (add-on).
+#
+#   docker compose -f docker-compose.yaml -f attached/docker-compose.attached.yml \
+#                  -f attached/docker-compose.edr.yml up -d
+#
+#   falco          eBPF runtime detection (host kernel events), no telemetry, no account
+#   falcoctl       keeps the official rules current (anonymous download from ghcr.io, every 6h)
+#   edr_responder  kill switch: stops code_worker on a critical Falco event or ClamAV detection
+#   clamav         clamd + signature updates every 2h with a fresh install UUID each time
+#   clamav_scan    scans the worker's workspace every 5 min, quarantines infected files
+#   sandbox_console        dashboard on https://<host>:3140 (password in attached/console/.env), no internet use
+#   sandbox_console_gate   the console's only Docker access: fixed actions, no network
+
+networks:
+  edr-internal:
+    internal: true            # falco <-> falcoctl only; no internet
+  edr-scan:
+    internal: true            # clamd <-> clamav_scan only; no internet (they see file contents)
+  console-net:
+    driver: bridge            # publishes the console's port; the console makes no outbound calls
+
+services:
+  falcoctl_init:
+    image: falcosecurity/falcoctl:0.14.3
+    container_name: falcoctl_init
+    user: "0"
+    command: [artifact, install, "falco-rules:5", --rulesfiles-dir, /rules, --allowed-types, rulesfile]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - falco_managed_rules:/rules
+    restart: "no"
+
+  falco:
+    image: falcosecurity/falco:0.45.2
+    container_name: falco
+    restart: unless-stopped
+    # modern eBPF probe, least-privileged mode (no full --privileged)
+    cap_drop: [ALL]
+    cap_add: [BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE, SYS_ADMIN]
+    pid: host
+    security_opt:
+      - apparmor=unconfined
+      - seccomp=unconfined
+    volumes:
+      - /var/run/docker.sock:/host/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /etc:/host/etc:ro
+      - /sys/kernel/tracing:/sys/kernel/tracing:ro   # TOCTOU mitigation programs
+      - ./attached/edr/falco/zz-librechat.yaml:/etc/falco/config.d/zz-librechat.yaml:ro
+      - ./attached/edr/falco/rules.d:/etc/falco/rules.d:ro
+      - falco_managed_rules:/etc/falco/managed:ro
+      - falco_events:/var/log/falco
+    networks: [edr-internal]
+    mem_limit: 1g
+    depends_on:
+      falcoctl_init: {condition: service_completed_successfully}
+
+  falcoctl:
+    image: falcosecurity/falcoctl:0.14.3
+    container_name: falcoctl
+    restart: unless-stopped
+    user: "0"
+    command: [artifact, follow, "falco-rules:5", --rulesfiles-dir, /rules, --allowed-types, rulesfile,
+              --every, 6h, --falco-versions, "http://falco:8765/versions"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - falco_managed_rules:/rules
+    networks: [default, edr-internal]
+    depends_on: [falco]
+
+  edr_responder:
+    build: ./attached/edr/responder
+    image: edr-responder:1
+    container_name: edr_responder
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # only used to stop code_worker
+      - falco_events:/var/log/falco:ro
+      - clamav_scan_log:/var/log/clamav-scan:ro
+      - edr_actions:/var/log/edr
+    mem_limit: 128m
+    pids_limit: 64
+
+  clamav_update:
+    # The only ClamAV piece with internet: downloads signatures (fresh install UUID each time).
+    # It never sees a file: no workspace mount, not on the scan network.
+    image: clamav/clamav:1.5
+    container_name: clamav_update
+    restart: unless-stopped
+    entrypoint: [/usr/local/bin/freshclam-loop]
+    environment:
+      FRESHCLAM_INTERVAL_S: "7200"
+    volumes:
+      - ./attached/edr/clamav/freshclam-loop.sh:/usr/local/bin/freshclam-loop:ro
+      - clamav_db:/var/lib/clamav
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    healthcheck:   # healthy = an update check succeeded in the last 6 hours (the image's own check expects clamd)
+      test: ["CMD-SHELL", "[ $$(( $$(date -u +%s) - $$(cat /var/lib/clamav/last-update 2>/dev/null || echo 0) )) -lt 21600 ]"]
+      interval: 120s
+      timeout: 5s
+      retries: 2
+      start_period: 600s
+
+  clamav:
+    # clamd: receives file contents to scan, so it has NO internet (internal network only).
+    image: clamav/clamav:1.5
+    container_name: clamav
+    restart: unless-stopped
+    entrypoint: [/usr/local/bin/clamav-entrypoint]
+    volumes:
+      - ./attached/edr/clamav/entrypoint.sh:/usr/local/bin/clamav-entrypoint:ro
+      - clamav_db:/var/lib/clamav:ro
+    networks: [edr-scan]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    healthcheck:
+      test: ["CMD-SHELL", "printf PING | nc -w 3 127.0.0.1 3310 | grep -q PONG"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 300s
+
+  clamav_scan:
+    image: clamav/clamav:1.5
+    container_name: clamav_scan
+    restart: unless-stopped
+    entrypoint: [/usr/local/bin/scan-loop]
+    environment:
+      SCAN_INTERVAL_S: "300"
+    volumes:
+      - ./attached/edr/clamav/scan-loop.sh:/usr/local/bin/scan-loop:ro
+      - /srv/code-workspaces:/scan
+      - clamav_quarantine:/quarantine
+      - clamav_scan_log:/var/log/clamav-scan
+    networks: [edr-scan]                  # reads every workspace: no internet
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    healthcheck:   # healthy = a scan completed in the last 15 minutes
+      test: ["CMD-SHELL", "[ $$(( $$(date -u +%s) - $$(cat /var/log/clamav-scan/last-scan 2>/dev/null || echo 0) )) -lt 900 ]"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    depends_on:
+      clamav: {condition: service_healthy}
+
+  workspace_reaper:
+    # Wipes a conversation workspace after 24 h without a command (last use from Falco's
+    # "Sandbox command started" events); the worker deletes wiped ones at its next start.
+    build: ./attached/reaper
+    image: workspace-reaper:1
+    container_name: workspace_reaper
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=64m
+    environment:
+      IDLE_HOURS: "24"
+      SCAN_INTERVAL_S: "600"
+    volumes:
+      - /srv/code-workspaces:/home/librechat-code
+      - falco_events:/var/log/falco:ro
+      - console_wipe_requests:/requests        # "wipe now" requests from the console
+    mem_limit: 256m
+    pids_limit: 64
+
+  sandbox_console_gate:
+    # The console's only path to Docker: start / stop / restart / logs / stats of the sandbox
+    # containers, over a Unix socket. No network at all.
+    build: ./attached/console
+    image: sandbox-console:1
+    container_name: sandbox_console_gate
+    restart: unless-stopped
+    command: ["python", "-I", "/app/gate.py"]
+    user: "65534:65534"
+    group_add: ["${DOCKER_GID:-986}"]        # the host's docker group (getent group docker)
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - console_gate:/run/gate
+    mem_limit: 128m
+    pids_limit: 64
+
+  sandbox_console:
+    # Dashboard: https://<this computer>:3140 (HTTPS only; certificate in console_data/tls; loopback and LAN only, password sign-in).
+    # Reads workspaces, Falco, ClamAV and DNS data read-only; writes only wipe and release requests.
+    image: sandbox-console:1
+    container_name: sandbox_console
+    restart: unless-stopped
+    user: "100:101"                          # the worker's uid: reads /srv/code-workspaces
+    env_file: ./attached/console/.env
+    environment:
+      CONSOLE_INTERNAL_MAX_BYTES: "125829120"   # 120 MB: share_audio streams WAV files out of shared/out/ (HyprScaylr's own limit)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m
+    ports:
+      - "3140:3140"
+    networks:
+      console-net: {}
+      code-attached:
+        ipv4_address: 172.31.250.14          # reaches code_dns metrics; the worker cannot reach it
+      default: {}                            # code_mcp reads hand-over files (/internal/file, token); the worker is not on it
+    volumes:
+      - console_gate:/run/gate
+      - console_wipe_requests:/requests
+      - console_release_requests:/release    # "release from quarantine" requests for the worker's start script
+      - console_data:/data                   # captured run scripts (local only)
+      - /srv/code-workspaces:/ws:ro
+      - falco_events:/falco:ro
+      - edr_actions:/edr:ro
+      - clamav_scan_log:/clamscan:ro
+      - clamav_quarantine:/quarantine:ro
+      - clamav_db:/clamdb:ro
+    depends_on: [sandbox_console_gate]
+    mem_limit: 512m
+    pids_limit: 128
+
+volumes:
+  falco_managed_rules:
+  falco_events:
+  edr_actions:
+  clamav_db:
+  clamav_quarantine:
+  clamav_scan_log:
+  console_gate:
+  console_wipe_requests:
+  console_release_requests:
+  console_data:

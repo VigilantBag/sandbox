@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="Sandbox: an internet-only code workspace for AI agents">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A08BFF"/>
+      <stop offset="1" stop-color="#63D9A8"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0 H0 V32" fill="none" stroke="#2E2A3A" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="320" rx="24" fill="#16141D"/>
+  <rect width="1280" height="320" rx="24" fill="url(#grid)" opacity="0.6"/>
+  <!-- terminal -->
+  <g transform="translate(720 64)">
+    <rect width="480" height="192" rx="16" fill="#13111A" stroke="#3A3549" stroke-width="2"/>
+    <rect width="480" height="34" rx="16" fill="#1F1C28"/>
+    <rect y="18" width="480" height="16" fill="#1F1C28"/>
+    <circle cx="22" cy="17" r="6" fill="#FF7389"/><circle cx="42" cy="17" r="6" fill="#F3B35C"/><circle cx="62" cy="17" r="6" fill="#63D9A8"/>
+    <g font-family="'Ubuntu Sans Mono', 'DejaVu Sans Mono', Menlo, monospace" font-size="18">
+      <text x="22" y="72" fill="#63D9A8">$ <tspan fill="#EDE9F5">curl -sI https://example.org</tspan></text>
+      <text x="22" y="100" fill="#A49DB6">HTTP/2 200  ✓ public internet</text>
+      <text x="22" y="134" fill="#63D9A8">$ <tspan fill="#EDE9F5">curl -s http://192.168.0.1</tspan></text>
+      <text x="22" y="162" fill="#FF7389">blocked  ✗ no LAN, no host</text>
+    </g>
+  </g>
+  <!-- the mark: a shield around a box -->
+  <g transform="translate(80 84)">
+    <rect width="152" height="152" rx="32" fill="#1F1C28" stroke="url(#g)" stroke-width="3"/>
+    <path d="M76 26 L120 42 V78 C120 106 100 124 76 132 C52 124 32 106 32 78 V42 Z" fill="none" stroke="url(#g)" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M56 70 L76 60 L96 70 L96 94 L76 104 L56 94 Z M56 70 L76 80 L96 70 M76 80 V104" fill="none" stroke="#EDE9F5" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+  <text x="270" y="168" font-family="'Ubuntu Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="82" font-weight="600" fill="#EDE9F5">Sandbox</text>
+  <text x="274" y="214" font-family="'Ubuntu Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" fill="#A49DB6">A real shell for AI agents.</text>
+  <text x="274" y="246" font-family="'Ubuntu Sans', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="25" fill="#A49DB6">The internet yes, your network never.</text>
+</svg>

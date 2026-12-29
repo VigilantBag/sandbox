@@ -1,0 +1,44 @@
+# Snippets to merge into your LibreChat librechat.yaml (not a complete file).
+# Replace <sandbox-host> with the address LibreChat's container uses to reach this computer.
+
+mcpServers:
+  code-sandboxes:
+    # run_code = offline stateless sandbox; run_command = bash with public internet only (no LAN),
+    # files persist per conversation. Key: CODE_MCP_API_KEY in LibreChat's .env (= MCP_API_KEY in attached/mcp/.env).
+    type: streamable-http
+    url: https://<sandbox-host>:3120/mcp
+    headers:
+      Authorization: "Bearer ${CODE_MCP_API_KEY}"
+      # each conversation gets its own private run_command workspace on the worker
+      X-LibreChat-User-Id: "{{LIBRECHAT_USER_ID}}"
+      X-LibreChat-Conversation-Id: "{{LIBRECHAT_BODY_CONVERSATIONID}}"
+    requiresOAuth: false   # bearer key, not OAuth (its 401 + WWW-Authenticate otherwise reads as OAuth)
+    timeout: 400000
+    initTimeout: 30000
+    serverInstructions: true
+
+endpoints:
+  agents:
+    statefulCodeSessions:
+      allowedEnvironments: [user, agent-user, conversation]
+      conversationMoves:
+        enabled: true
+        allowAttachDetach: true
+      environments:
+        - id: internet-worker
+          name: Internet sandbox (no LAN)
+          type: attached
+          baseURL: http://localhost:3114/v1        # code-bridge-relay.cjs inside LibreChat's container
+          default: true
+          workerId: internet-worker
+          owner: deployment
+          # LibreChat checks the worker's status with the bridge admin token before it lets a chat
+          # use a workspace; without this block every chat shows "Workspace unavailable".
+          pairing:
+            workerId: internet-worker
+            tokenEnv: CODEAPI_BRIDGE_TOKEN
+          # "ask" makes LibreChat prompt before every command and file write; "allow" runs them directly.
+          configSchema:
+            permissions:
+              fileWrite: { allowed: [ask, allow], default: ask }
+              commandExecution: { allowed: [ask, allow], default: ask }

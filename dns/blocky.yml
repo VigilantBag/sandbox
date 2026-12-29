@@ -1,0 +1,69 @@
+# DNS filter for the internet-only code worker (only the worker uses it).
+# Blocks: exfiltration routes from custom-blocklist.txt (or your own list, CODE_DNS_BLOCKLIST),
+#         domains registered in the last ~35 days (hagezi NRD feeds, weekly slices),
+#         threat-intelligence malware/phishing/C2 domains (hagezi TIF),
+#         DoH / VPN / proxy bypass endpoints (so the filter cannot be sidestepped by name).
+# Upstream: Quad9 over DoH (also filters known-malicious domains).
+upstreams:
+  groups:
+    default:
+      - https://dns.quad9.net/dns-query
+      - https://dns11.quad9.net/dns-query
+  strategy: parallel_best
+  timeout: 5s
+bootstrapDns:
+  - upstream: https://dns.quad9.net/dns-query
+    ips: [9.9.9.9, 149.112.112.112]
+blocking:
+  denylists:
+    # Files written by code_dns_lists (fetch-lists.sh) in wildcard form: *.domain blocks subdomains too.
+    newly-registered:
+      - /lists/nrd7.txt
+      - /lists/nrd14-8.txt
+      - /lists/nrd21-15.txt
+      - /lists/nrd28-22.txt
+      - /lists/nrd35-29.txt
+    threat-intel:
+      - /lists/threat-intel.txt
+    bypass:
+      - /lists/bypass.txt
+    exfiltration:
+      # dynamic-DNS (tunnels, callbacks) and badware hosters (hagezi); upload/paste/webhook sites
+      # are in custom-blocklist.txt
+      - /lists/dyndns.txt
+      - /lists/hoster.txt
+    custom:
+      # custom-blocklist.txt or the file CODE_DNS_BLOCKLIST names (edit, then restart code_dns)
+      - /app/custom-blocklist.txt
+  clientGroupsBlock:
+    default: [newly-registered, threat-intel, bypass, exfiltration, custom]
+  blockType: nxDomain
+  blockTTL: 1m
+  loading:
+    refreshPeriod: 6h
+    strategy: failOnError     # do not answer at all until every list has loaded
+    concurrency: 2
+    maxErrorsPerSource: 100
+    downloads:
+      timeout: 10m
+      attempts: 5
+      cooldown: 30s
+# DNS-tunnel exfiltration: refuse record types tunnels rely on (sandbox tools need A/AAAA/CNAME/HTTPS)
+filtering:
+  queryTypes: ['TXT', 'NULL', 'ANY', 'HINFO']
+caching:
+  minTime: 1m
+  maxTime: 30m
+ports:
+  dns: 53
+  http: 4000
+# Counters for the Sandbox Console (read over the code-attached network; the worker's
+# firewall only lets it reach port 53 here)
+prometheus:
+  enable: true
+  path: /metrics
+log:
+  level: info
+  format: text
+queryLog:
+  type: console

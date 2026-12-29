@@ -1,0 +1,86 @@
+# Rules for the internet-only code worker container (code_worker).
+# Tag librechat_sandbox_kill => the responder stops code_worker immediately.
+# Tag librechat_sandbox_alert => logged only.
+
+- macro: code_worker
+  condition: (container.name = code_worker)
+
+- list: sandbox_builder_procs
+  # bubblewrap and the SRT helpers legitimately build namespaces / mounts for every command
+  items: [bwrap, apply-seccomp, srt-apply-seccomp]
+
+- rule: Sandbox kernel module load
+  desc: A process in the code sandbox tried to load a kernel module.
+  condition: evt.type in (init_module, finit_module) and code_worker
+  output: Kernel module load attempt in code sandbox (proc=%proc.name cmd=%proc.cmdline user=%user.uid pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: CRITICAL
+  tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]
+
+- rule: Sandbox ptrace
+  desc: ptrace attach/peek from inside the code sandbox (debugger-style process injection).
+  condition: evt.type = ptrace and code_worker and not proc.name in (strace, gdb)
+  output: ptrace in code sandbox (proc=%proc.name cmd=%proc.cmdline target=%evt.arg.pid pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: CRITICAL
+  tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]
+
+- rule: Sandbox namespace or mount change outside bubblewrap
+  desc: setns/unshare/mount/pivot_root by anything other than the sandbox builder (escape technique). The host container runtime (/usr/bin/runc, used by docker exec and container start) is exempt by executable path.
+  condition: >
+    evt.type in (setns, unshare, mount, pivot_root, umount2) and code_worker
+    and not proc.name in (sandbox_builder_procs) and not proc.pname in (sandbox_builder_procs)
+    and not (proc.exepath = /usr/bin/runc and proc.pexepath = /usr/bin/runc)
+  output: Namespace/mount syscall outside bubblewrap in code sandbox (evt=%evt.type proc=%proc.name exe=%proc.exepath parent=%proc.pname pexe=%proc.pexepath cmd=%proc.cmdline res=%evt.res pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: CRITICAL
+  tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]
+
+- rule: Sandbox write to kernel or cgroup interfaces
+  desc: Writes below /proc/sys, /sys, or to cgroup release_agent from the code sandbox.
+  condition: >
+    open_write and code_worker
+    and (fd.name startswith /proc/sys/ or fd.name startswith /sys/ or fd.name endswith release_agent)
+  output: Kernel/cgroup interface write in code sandbox (file=%fd.name proc=%proc.name cmd=%proc.cmdline pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: CRITICAL
+  tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]
+
+- rule: Sandbox crypto-miner pool connection
+  desc: Outbound connection from the code sandbox to a common stratum mining-pool port.
+  condition: >
+    evt.type = connect and code_worker and fd.typechar = 4
+    and fd.sport in (3333, 4444, 5555, 7777, 14433, 14444, 45560, 45700)
+  output: Connection to mining-pool port from code sandbox (dest=%fd.sip:%fd.sport proc=%proc.name cmd=%proc.cmdline pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: CRITICAL
+  tags: [librechat_sandbox_kill, container, network, mitre_impact]
+
+- rule: Sandbox outbound to private network
+  desc: The code sandbox tried to reach a private/LAN address (blocked by the firewall; logged for visibility).
+  condition: >
+    evt.type = connect and code_worker and fd.typechar = 4
+    and (fd.snet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"))
+    and not fd.sip in ("172.31.250.10", "172.31.250.11", "172.31.250.12", "127.0.0.11")
+  output: Blocked LAN connection attempt from code sandbox (dest=%fd.sip:%fd.sport proc=%proc.name cmd=%proc.cmdline pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: WARNING
+  tags: [librechat_sandbox_alert, container, network]
+
+- rule: Sandbox command started
+  desc: >
+    A sandboxed command started in the code worker. One event per command, with its working
+    directory; the workspace reaper uses it as each conversation workspace's last-use time.
+  condition: >
+    spawned_process and code_worker and proc.pname = bwrap
+  output: Sandbox command started (proc=%proc.name parent=%proc.pname cwd=%proc.cwd cmd=%proc.cmdline pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_usage, container]
+
+- rule: Sandbox file upload command
+  desc: >
+    A sandboxed command looks like a file upload (multipart form, upload-file, POST of a file).
+    Logged for review; the firewall's upload cap and the DNS block list do the enforcing.
+  condition: >
+    spawned_process and code_worker and proc.name in (curl, wget)
+    and (proc.cmdline contains " -F " or proc.cmdline contains "--form" or proc.cmdline contains " -T "
+         or proc.cmdline contains "--upload-file" or proc.cmdline contains "@" and
+         (proc.cmdline contains "--data" or proc.cmdline contains " -d ")
+         or proc.cmdline contains "--post-file" or proc.cmdline contains "--body-file")
+  output: Possible file upload from code sandbox (cmd=%proc.cmdline cwd=%proc.cwd pid=%proc.pid ppid=%proc.ppid container=%container.name)
+  priority: WARNING
+  tags: [librechat_sandbox_alert, container, network, mitre_exfiltration]

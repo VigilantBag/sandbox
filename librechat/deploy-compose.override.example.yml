@@ -1,0 +1,12 @@
+# Merge into LibreChat's deploy-compose.override.yml (the api service).
+# Runs the localhost relay to the Sandbox's bridge Code API inside LibreChat's own container.
+services:
+  api:
+    volumes:
+      - ./start-librechat.sh:/start-librechat.sh:ro
+      - ./code-bridge-relay.cjs:/app/code-bridge-relay.cjs:ro   # localhost:3114 -> the Sandbox's bridge Code API
+      # If code_mcp uses a certificate from your own CA, mount it and trust it:
+      # - /path/to/your-ca.crt:/app/local-ca.crt:ro
+    # environment:
+    #   NODE_EXTRA_CA_CERTS: /app/local-ca.crt
+    entrypoint: ["/bin/sh", "/start-librechat.sh"]

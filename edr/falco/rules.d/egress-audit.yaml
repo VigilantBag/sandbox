@@ -1,0 +1,21 @@
+# Egress audit: every outbound connection from any container to a public (non-private) address.
+# Used to prove which components talk to the internet, and where.
+- rule: Container outbound internet connection
+  desc: A container opened a connection to a public IP address.
+  condition: >
+    evt.type = connect and evt.res in (SUCCESS, EINPROGRESS) and container.id != host and fd.typechar = 4
+    and fd.sip != "0.0.0.0"
+    and not fd.snet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16")
+  output: Outbound connection (container=%container.name proc=%proc.name dest=%fd.sip:%fd.sport pid=%proc.pid ppid=%proc.ppid)
+  priority: NOTICE
+  tags: [egress_audit]
+
+- rule: Host AI service outbound internet connection
+  desc: A host process of the AI stack (model servers, MCP servers, image generators) opened a connection to a public IP.
+  condition: >
+    evt.type = connect and evt.res in (SUCCESS, EINPROGRESS) and container.id = host and fd.typechar = 4
+    and proc.name in (python, python3, python3.12, node, llama-server, vllm, uvicorn, ComfyUI, ffmpeg)
+    and not fd.snet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16")
+  output: Outbound connection from host AI service (proc=%proc.name cmd=%proc.cmdline dest=%fd.sip:%fd.sport pid=%proc.pid ppid=%proc.ppid)
+  priority: NOTICE
+  tags: [egress_audit]

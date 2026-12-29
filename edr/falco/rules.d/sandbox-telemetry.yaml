@@ -1,0 +1,65 @@
+# Process telemetry for the Sandbox Console's process graph (code_worker only).
+# Tag librechat_sandbox_telemetry: logged at NOTICE, never triggers the kill switch.
+# Every event carries pid / ppid so the console can rebuild the process tree and attach each
+# connection, file write and alert to the process that caused it.
+
+- rule: Sandbox process exec
+  desc: A process started inside the code worker (sandboxed commands and the worker's own helpers).
+  condition: spawned_process and code_worker and evt.res = SUCCESS
+  output: Sandbox process exec (pid=%proc.pid ppid=%proc.ppid proc=%proc.name exe=%proc.exepath parent=%proc.pname user=%user.uid cwd=%proc.cwd cmd=%proc.cmdline container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]
+
+- rule: Sandbox process exit
+  desc: A process inside the code worker exited.
+  condition: evt.type = procexit and code_worker and thread.tid = val(proc.pid)
+  output: Sandbox process exit (pid=%proc.pid ppid=%proc.ppid proc=%proc.name status=%evt.arg.status container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]
+
+- rule: Sandbox network connection
+  desc: A sandboxed command connected (or tried to connect) somewhere, including refused attempts.
+  condition: >
+    evt.type = connect and code_worker and fd.typechar = 4 and fd.sip != "0.0.0.0"
+    and proc.aname in (bwrap)
+  output: Sandbox network connection (pid=%proc.pid ppid=%proc.ppid proc=%proc.name dest=%fd.sip:%fd.sport proto=%fd.l4proto res=%evt.res container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]
+
+- rule: Sandbox file written
+  desc: A sandboxed command opened a workspace or output file for writing (noisy package/cache paths excluded).
+  condition: >
+    open_write and code_worker and proc.aname in (bwrap)
+    and (fd.name startswith /home/librechat-code/conversations/ or fd.name startswith /tmp/librechat-code-srt-)
+    and not fd.name contains "/.git/" and not fd.name contains "/.venv/" and not fd.name contains "/node_modules/"
+    and not fd.name contains "/site-packages/" and not fd.name contains "/__pycache__/" and not fd.name contains "/_ptc_"
+    and not fd.name contains "/.cache/" and not fd.name endswith "/main.sh"
+  output: Sandbox file written (pid=%proc.pid ppid=%proc.ppid proc=%proc.name file=%fd.name container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]
+
+- rule: Sandbox proxy connection
+  desc: >
+    The worker's own sandbox proxy opened an internet connection. Sandboxed programs reach the
+    internet only through this proxy (they connect to 127.0.0.1:3128/1080 inside the sandbox),
+    so these are the real destinations; the console attributes each to the sandboxed process that
+    used the proxy just before it. Non-blocking connects report EINPROGRESS.
+  condition: >
+    evt.type = connect and code_worker and fd.typechar = 4 and not proc.aname in (bwrap)
+    and evt.res in (SUCCESS, EINPROGRESS)
+    and not fd.snet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "0.0.0.0/8")
+  output: Sandbox proxy connection (pid=%proc.pid ppid=%proc.ppid proc=%proc.name dest=%fd.sip:%fd.sport res=%evt.res container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]
+
+- rule: Sandbox proxy LAN connection
+  desc: >
+    The worker's sandbox proxy tried to reach a private address for a sandboxed program (the
+    firewall refuses it). The bridge, DNS and broker addresses the worker needs are excluded.
+  condition: >
+    evt.type = connect and code_worker and fd.typechar = 4 and not proc.aname in (bwrap)
+    and fd.snet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")
+    and not fd.sip in ("172.31.250.10", "172.31.250.11", "172.31.250.12", "172.31.250.13")
+  output: Sandbox proxy LAN connection (pid=%proc.pid ppid=%proc.ppid proc=%proc.name dest=%fd.sip:%fd.sport res=%evt.res container=%container.name)
+  priority: NOTICE
+  tags: [librechat_sandbox_telemetry]

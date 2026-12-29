@@ -1,0 +1,16 @@
+Sandbox
+Copyright 2026 VBN Technologies LLC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes or derives from the following third-party work:
+- seccomp/docker-default.json: Docker's default seccomp profile (the Moby project,
+  Apache License 2.0). seccomp/librechat-code-worker.json and
+  apparmor/librechat-code-worker are derived from Docker's default seccomp and
+  AppArmor profiles (Apache License 2.0).
+- upstream/code-interpreter.patch modifies LibreChat Code Interpreter
+  (https://github.com/LibreChat-AI/code-interpreter, Apache License 2.0), which is
+  not included and is installed separately.
+
+Container images used at run time (Falco, ClamAV, Blocky, Python and others) are
+pulled from their publishers and keep their own licences.

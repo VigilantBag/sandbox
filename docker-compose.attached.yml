@@ -1,0 +1,271 @@
+# Internet-only attached code environment (add-on; no project code changed).
+#
+#   docker compose -f docker-compose.yaml -f attached/docker-compose.attached.yml up -d
+#
+# Adds, next to the existing stateless Code API (left untouched):
+#   bridge_api / bridge_service_worker  - a second Code API in remote-bridge + stateful mode
+#   bridge_egress_gateway               - file relay for the worker (shares redis/file_server)
+#   code_worker                         - @librechat/code worker, native SRT sandbox, trusted-vm
+#                                         policy, inside an internet-only firewall (no LAN)
+# LibreChat reaches bridge_api through a localhost relay in LibreChat's own compose override.
+# See attached/README.md.
+
+networks:
+  code-attached:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+x-bridge-env: &bridge-env
+  CODEAPI_SANDBOX_BACKEND: remote-bridge
+  CODEAPI_EXECUTION_PROFILE: stateful
+  CODEAPI_RUNTIME_SESSION_MODE: affinity
+  EGRESS_GATEWAY_URL: http://bridge_egress_gateway:3190
+  # commands are capped at 300 s; a 7-minute job deadline means an interrupted command's
+  # fence (e.g. after the EDR kill switch) expires in minutes instead of 31.
+  JOB_TIMEOUT: "420000"
+  # up to 4 conversations' commands may run at the same time on the worker
+  CODEAPI_BRIDGE_MAX_WORKSPACE_LEASE_SLOTS: "4"
+
+services:
+  bridge_api:
+    extends:
+      file: docker-compose.yaml
+      service: api
+    container_name: bridge_api
+    image: code-interpreter-api:7454798          # built from a separate clone, see README
+    pull_policy: never
+    ports: !override
+      - 127.0.0.1:3114:3112
+      - 172.17.0.1:3114:3112
+    environment:
+      <<: *bridge-env
+    networks:
+      default: {}
+      code-attached:
+        ipv4_address: 172.31.250.10
+    depends_on:
+      - redis
+      - tool_call_server
+
+  bridge_service_worker:
+    extends:
+      file: docker-compose.yaml
+      service: service-worker
+    container_name: bridge_service_worker
+    image: code-interpreter-service-worker:7454798          # built from a separate clone, see README
+    pull_policy: never
+    environment:
+      <<: *bridge-env
+    depends_on: !override
+      - redis
+
+  bridge_egress_gateway:
+    extends:
+      file: docker-compose.yaml
+      service: egress_gateway
+    container_name: bridge_egress_gateway
+    image: code-interpreter-egress_gateway:7454798          # built from a separate clone, see README
+    pull_policy: never
+    ports: !reset []
+    networks:
+      default: {}
+      code-attached:
+        ipv4_address: 172.31.250.11
+    depends_on:
+      - file_server
+      - tool_call_server
+      - redis
+
+  code_dns_lists:
+    # Downloads the DNS blocklists every 6 h and converts them to Blocky's wildcard form.
+    image: alpine:3.22
+    container_name: code_dns_lists
+    restart: unless-stopped
+    entrypoint: [/bin/sh, -c, "apk add --no-cache curl >/dev/null && exec /fetch-lists.sh"]
+    volumes:
+      - ./attached/dns/fetch-lists.sh:/fetch-lists.sh:ro
+      - dns_lists:/lists
+    cap_drop: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE, NET_RAW, SYS_CHROOT, MKNOD, AUDIT_WRITE, SETFCAP]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "test", "-f", "/lists/.ready"]
+      interval: 15s
+      retries: 120
+      start_period: 30s
+
+  code_dns:
+    # Filtering resolver for the worker: newly registered domains (~35 days), threat intel,
+    # DoH/VPN/proxy bypass. failOnError: it does not answer until every list has loaded.
+    image: ghcr.io/0xerr0r/blocky:v0.36.0
+    container_name: code_dns
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g
+    pids_limit: 256
+    volumes:
+      - ./attached/dns/blocky.yml:/app/config.yml:ro
+      # your own domain list (CODE_DNS_BLOCKLIST in the project's .env), else the shipped exfiltration list
+      - ${CODE_DNS_BLOCKLIST:-./attached/dns/custom-blocklist.txt}:/app/custom-blocklist.txt:ro
+      - dns_lists:/lists:ro
+    depends_on:
+      code_dns_lists: {condition: service_healthy}
+    networks:
+      code-attached:
+        ipv4_address: 172.31.250.12
+
+  code_pair_broker:
+    # Mints a one-time pairing code for internet-worker when it starts with an expired bridge
+    # credential (stops longer than 15 min). Holds the bridge admin token; no published ports.
+    image: python:3.12-slim
+    container_name: code_pair_broker
+    restart: unless-stopped
+    command: [python, -I, /broker.py]
+    environment:
+      CODEAPI_BRIDGE_TOKEN: ${CODEAPI_BRIDGE_TOKEN}
+      BRIDGE_URL: http://172.31.250.10:3112/v1
+      WORKER_ID: internet-worker
+      TENANT_ID: legacy
+      MIN_INTERVAL_S: "60"
+    env_file: [./attached/pair-broker/.env]
+    volumes:
+      - ./attached/pair-broker/broker.py:/broker.py:ro
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 32
+    networks:
+      code-attached:
+        ipv4_address: 172.31.250.13
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:3130/health',timeout=3)"]
+      interval: 30s
+      retries: 3
+    depends_on: [bridge_api]
+
+  code_worker:
+    image: librechat-code-worker-internet:7454798
+    container_name: code_worker
+    restart: unless-stopped
+    command:
+      - run
+      # every conversation gets a private git checkout of the template under /conversations
+      - --worker-dir
+      - /home/librechat-code/workspace-template
+      - --workspace-id
+      - primary
+      - --workspace-lease-slots
+      - "4"
+      - --conversation-worktree-root
+      - /home/librechat-code/conversations
+      - --conversation-worktree-max
+      - "256"
+      - --allow-workspace-writes
+      - --allow-workspace-commands
+      - --command-policy-preset
+      - trusted-vm
+    # Lockdown. The worker runs every command inside its own bubblewrap sandbox (SRT), which
+    # needs user/pid/net/mount namespaces and a fresh /proc; the loosened items below are
+    # exactly those needs, each compensated (see attached/README.md "Why the exceptions").
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID]   # PID 1 only (firewall + drop to uid 100); worker has none
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=librechat-code-worker     # docker-default + userns/mount, Docker's /proc masks as denies
+      - seccomp=./attached/seccomp/librechat-code-worker.json  # docker-default + 14 namespace/mount syscalls
+      - systempaths=unconfined             # fresh /proc mount for the sandbox; masks re-applied by AppArmor
+    read_only: true
+    tmpfs:
+      - /run:size=16m,mode=0755,nosuid,nodev,noexec
+    pids_limit: 512
+    mem_limit: 12g
+    memswap_limit: 12g
+    cpus: 4
+    ulimits:
+      nofile: {soft: 4096, hard: 8192}
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 1
+      net.ipv6.conf.default.disable_ipv6: 1
+    environment:
+      HOME: /home/librechat-code
+      ALLOW_TCP: 172.31.250.10:3112 172.31.250.11:3190 172.31.250.12:53 172.31.250.13:3130
+      PAIR_BROKER_URL: http://172.31.250.13:3130
+      WORKSPACE_TEMPLATE: /home/librechat-code/workspace-template
+      CONVERSATION_ROOT: /home/librechat-code/conversations
+      ALLOW_UDP: 172.31.250.12:53
+      # Optional IP blocks on top of the LAN block (see README, "Country and network blocks"); set them in
+      # the project's .env. BLOCK_COUNTRIES: ISO codes (RIR registration); BLOCK_ASNS: network numbers;
+      # EXTRA_BLOCK_NETS: fixed IPv4 ranges. Empty = no such block.
+      BLOCK_COUNTRIES: ${BLOCK_COUNTRIES:-}
+      BLOCK_ASNS: ${BLOCK_ASNS:-}
+      EXTRA_BLOCK_NETS: ${EXTRA_BLOCK_NETS:-}
+      LIBRECHAT_CODE_URL: http://172.31.250.10:3112/v1
+      LIBRECHAT_CODE_WORKER_ID: ${CODE_WORKER_ID:-internet-worker}
+      # The worker accepts plain HTTP for the file upstream only on local-development hostnames, so
+      # host.docker.internal is mapped (extra_hosts below) to the bridge egress gateway.
+      LIBRECHAT_CODE_FILE_RELAY_UPSTREAM: http://host.docker.internal:3190
+      LIBRECHAT_CODE_LOG_LEVEL: info
+    dns: [172.31.250.12]
+    extra_hosts:
+      - "host.docker.internal:172.31.250.11"   # file upstream = bridge egress gateway (see above)
+    env_file: [./attached/pair-broker/.env]   # PAIR_BROKER_SECRET: read by PID 1 only, stripped before the worker starts
+    volumes:
+      # XFS with reflink (loop image /var/lib/code-workspaces.xfs, /etc/fstab): LibreChat's bash tool
+      # needs `cp --reflink=always` for its dry-run copy of a workspace, which ext4 cannot do.
+      - /srv/code-workspaces:/home/librechat-code
+      # /tmp on the same XFS too: the worker's scratch copies (reflink) live there, and the sandbox
+      # proxy's sockets must stay under /tmp where sandboxed commands may reach them. Sticky 1777.
+      - /srv/code-workspaces/tmp:/tmp
+      # "release from quarantine" requests from the Sandbox Console, read once at start (read-only here)
+      - console_release_requests:/release:ro
+    networks:
+      code-attached:
+        ipv4_address: 172.31.250.20
+    depends_on:
+      bridge_api: {condition: service_started}
+      bridge_egress_gateway: {condition: service_started}
+      code_dns: {condition: service_healthy}
+      code_pair_broker: {condition: service_healthy}
+
+  code_mcp:
+    # MCP server: run_code (offline Code API) + run_command (internet-only worker).
+    # Clients need `Authorization: Bearer $MCP_API_KEY` (attached/mcp/.env) and a private-network address.
+    # HTTPS (certificate from your own CA) once /tls/cert.pem and key.pem are in volume code_mcp_tls.
+    build: ./attached/mcp
+    image: code-mcp:fastmcp-4.1.6
+    container_name: code_mcp
+    restart: unless-stopped
+    env_file: [./attached/mcp/.env]
+    environment:
+      OFFLINE_EXEC_URL: http://api:3112/v1/exec
+      BRIDGE_URL: http://bridge_api:3112/v1
+      WORKER_ID: internet-worker
+      # share_audio (optional): a HyprScaylr hub reachable from this container, e.g. https://172.17.0.1:8766.
+      # Empty = share_audio answers that it is not configured. An api_key goes in attached/mcp/.env (HYPRSCAYLR_API_KEY).
+      HYPRSCAYLR_URL: ${HYPRSCAYLR_URL:-}
+    ports:
+      - 3120:3120          # all interfaces; server only accepts ALLOWED_CLIENT_NETS + API key
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,nosuid,nodev,noexec
+    volumes:
+      - code_mcp_tls:/tls                  # cert.pem + key.pem (uid 10001, key 600): HTTPS when present
+      # your CA's public root certificate (LOCAL_CA_CERT in the project's .env), for HTTPS to a hub it signed
+      - ${LOCAL_CA_CERT:-/dev/null}:/local-ca.crt:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+    depends_on: [api, bridge_api]
+
+volumes:
+  code_mcp_tls:
+  dns_lists:
+  code_worker_home:
