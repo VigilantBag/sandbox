@@ -30,6 +30,7 @@
     <button role="tab" data-tab="clamav"><span class="k">5</span>ClamAV</button>
     <button role="tab" data-tab="network"><span class="k">6</span>Network</button>
     <button role="tab" data-tab="services"><span class="k">7</span>Services</button>
+    <button role="tab" data-tab="rules"><span class="k">8</span>Rules</button>
   </nav>
   <div class="top-right">
     <span id="live" class="live" title="Live event stream"><i></i><span>connecting</span></span>
@@ -246,6 +247,31 @@
   <section id="tab-services" class="tab" data-tab="services" hidden>
     <div id="services"></div>
   </section>
+
+  <!-- RULES -->
+  <section id="tab-rules" class="tab" data-tab="rules" hidden>
+    <div class="panel rules-bar">
+      <div class="panel-head"><h2>Your rules</h2>
+        <div class="chips"><span id="rules-dirty" class="muted small"></span>
+          <button class="btn" id="rules-revert" disabled>Discard changes</button>
+          <button class="btn btn-primary" id="rules-save" disabled>Save and apply</button></div></div>
+      <p class="muted small">These rules add to the sandbox's fixed protections: they block more, detect more, let a domain
+        through that a DNS list blocks by mistake, or change what a detection does. The fixed baseline is listed at the bottom
+        and cannot be changed here.</p>
+      <div id="rules-applied" class="muted small"></div>
+    </div>
+    <div class="grid-2">
+      <div class="panel"><div class="panel-head"><h2>Firewall: block addresses</h2><span class="muted small">code_worker</span></div><div id="rules-fw"></div></div>
+      <div class="panel"><div class="panel-head"><h2>DNS: block and allow domains</h2><span class="muted small">code_dns</span></div><div id="rules-dns"></div></div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>EDR: your detections</h2>
+      <button class="btn" id="rules-add">Add a detection</button></div><div id="rules-edr"></div></div>
+    <div class="panel"><div class="panel-head"><h2>EDR: built-in detections</h2><span class="muted small">what each one does when it fires</span></div><div id="rules-shipped"></div></div>
+    <div class="grid-2">
+      <div class="panel"><div class="panel-head"><h2>Fixed baseline</h2></div><div id="rules-base"></div></div>
+      <div class="panel"><div class="panel-head"><h2>Applied?</h2><button class="btn" id="rules-status-btn">Check</button></div><div id="rules-status" class="muted small">What code_worker, Falco and code_dns last logged about the rules.</div></div>
+    </div>
+  </section>
 </main>
 
 <aside id="drawer" class="drawer" hidden aria-modal="true" role="dialog">
@@ -260,5 +286,6 @@
 
 <script src="/console.js"></script>
 <script src="/processes.js"></script>
+<script src="/rules.js"></script>
 </body>
 </html>

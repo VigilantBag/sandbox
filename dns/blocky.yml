@@ -35,8 +35,19 @@ blocking:
     custom:
       # custom-blocklist.txt or the file CODE_DNS_BLOCKLIST names (edit, then restart code_dns)
       - /app/custom-blocklist.txt
+    console:
+      # domains blocked in the Sandbox Console (Rules tab); the console reloads the lists after a save
+      - /rules/dns-block.txt
+  # domains allowed in the Sandbox Console: an allow list wins over the deny lists of the same group
+  allowlists:
+    newly-registered: [/rules/dns-allow.txt]
+    threat-intel: [/rules/dns-allow.txt]
+    bypass: [/rules/dns-allow.txt]
+    exfiltration: [/rules/dns-allow.txt]
+    custom: [/rules/dns-allow.txt]
+    console: [/rules/dns-allow.txt]
   clientGroupsBlock:
-    default: [newly-registered, threat-intel, bypass, exfiltration, custom]
+    default: [newly-registered, threat-intel, bypass, exfiltration, custom, console]
   blockType: nxDomain
   blockTTL: 1m
   loading:

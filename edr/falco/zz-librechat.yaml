@@ -8,6 +8,9 @@ priority: notice
 rules_files:
   - /etc/falco/managed/falco_rules.yaml
   - /etc/falco/rules.d
+  # rules made in the Sandbox Console (Rules tab), generated from fixed templates; loaded last so they can
+  # use the macros above and turn the add-on's own rules off
+  - /etc/falco/sandbox-rules/falco
 watch_config_files: true
 stdout_output:
   enabled: true

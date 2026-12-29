@@ -50,11 +50,13 @@ services:
       - ./attached/edr/falco/zz-librechat.yaml:/etc/falco/config.d/zz-librechat.yaml:ro
       - ./attached/edr/falco/rules.d:/etc/falco/rules.d:ro
       - falco_managed_rules:/etc/falco/managed:ro
+      - sandbox_rules:/etc/falco/sandbox-rules:ro    # rules made in the Sandbox Console (falco/user-rules.yaml)
       - falco_events:/var/log/falco
     networks: [edr-internal]
     mem_limit: 1g
     depends_on:
       falcoctl_init: {condition: service_completed_successfully}
+      rules_init: {condition: service_completed_successfully}
 
   falcoctl:
     image: falcosecurity/falcoctl:0.14.3
@@ -86,6 +88,7 @@ services:
       - falco_events:/var/log/falco:ro
       - clamav_scan_log:/var/log/clamav-scan:ro
       - edr_actions:/var/log/edr
+      - sandbox_rules:/rules:ro                       # edr-alert-only.txt from the Sandbox Console
     mem_limit: 128m
     pids_limit: 64
 
@@ -205,6 +208,10 @@ services:
     user: "100:101"                          # the worker's uid: reads /srv/code-workspaces
     env_file: ./attached/console/.env
     environment:
+      # shown in the Rules tab as the fixed baseline (set in the project's .env)
+      BLOCK_COUNTRIES: ${BLOCK_COUNTRIES:-}
+      BLOCK_ASNS: ${BLOCK_ASNS:-}
+      EXTRA_BLOCK_NETS: ${EXTRA_BLOCK_NETS:-}
       CONSOLE_INTERNAL_MAX_BYTES: "125829120"   # 120 MB: share_audio streams WAV files out of shared/out/ (HyprScaylr's own limit)
     read_only: true
     cap_drop: [ALL]
@@ -229,11 +236,16 @@ services:
       - clamav_scan_log:/clamscan:ro
       - clamav_quarantine:/quarantine:ro
       - clamav_db:/clamdb:ro
-    depends_on: [sandbox_console_gate]
+      - sandbox_rules:/rules                 # Rules tab: the only place these rules are written
+      - ./attached/edr/falco/rules.d:/falco-rules:ro   # the add-on's own Falco rules, listed in the Rules tab
+    depends_on:
+      sandbox_console_gate: {condition: service_started}
+      rules_init: {condition: service_completed_successfully}
     mem_limit: 512m
     pids_limit: 128
 
 volumes:
+  sandbox_rules:
   falco_managed_rules:
   falco_events:
   edr_actions:

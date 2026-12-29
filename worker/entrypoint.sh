@@ -35,8 +35,10 @@ table ip geo_block
 delete table ip geo_block
 table ip geo_block {
   set blocked { type ipv4_addr; flags interval; auto-merge; }
+  set user_nets { type ipv4_addr; flags interval; auto-merge; }
   chain output { type filter hook output priority filter - 10; policy accept;
     ip daddr @blocked counter reject with icmp type net-prohibited
+    ip daddr @user_nets counter reject with icmp type net-prohibited
   }
 }
 NFT
@@ -101,21 +103,43 @@ refresh_public_ip() {
   CURRENT="$ip"
 }
 
+# Rules from the Sandbox Console (volume sandbox_rules at /rules, read-only here): more countries, networks
+# and addresses to block, on top of .env. Only adds blocks; the console validates every entry.
+RULES_DIR="${RULES_DIR:-/rules}"
+user_list() { [ -r "$RULES_DIR/$1" ] && grep -E "$2" "$RULES_DIR/$1" | tr '\n' ' ' || true; }
+geo_countries() { echo $BLOCK_COUNTRIES $(user_list block-countries.txt '^[a-z]{2}$') | tr ' ' '\n' | sort -u | tr '\n' ' '; }
+geo_asns() { echo ${BLOCK_ASNS:-} $(user_list block-asns.txt '^[0-9]{1,10}$') | tr ' ' '\n' | sort -u | tr '\n' ' '; }
+rules_sig() { cat "$RULES_DIR"/block-countries.txt "$RULES_DIR"/block-asns.txt "$RULES_DIR"/block-nets.txt 2>/dev/null | md5sum; }
+apply_user_nets() {
+  nets=$(user_list block-nets.txt '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$' | tr ' ' '\n' | grep -v '^172\.31\.250\.' | grep . | paste -sd, -)
+  { echo "flush set ip geo_block user_nets"
+    [ -n "$nets" ] && echo "add element ip geo_block user_nets { $nets }"
+  } > /tmp/user-nets.nft
+  if nft -f /tmp/user-nets.nft; then
+    echo "[rules] address block from the console: $(echo "$nets" | tr ',' '\n' | grep -c . ) entries" >&2
+  else
+    echo "[rules] WARN: the console's address list did not load; keeping the previous one" >&2
+  fi
+  rm -f /tmp/user-nets.nft
+}
+
 GEO_COUNT=0
 refresh_geo() {
-  if [ -z "$(echo $BLOCK_COUNTRIES ${BLOCK_ASNS:-} ${EXTRA_BLOCK_URLS:-} | tr -d ' ')" ]; then
+  BLOCK_COUNTRIES_ALL=$(geo_countries); BLOCK_ASNS_ALL=$(geo_asns)
+  if [ -z "$(echo $BLOCK_COUNTRIES_ALL $BLOCK_ASNS_ALL ${EXTRA_BLOCK_URLS:-} | tr -d ' ')" ]; then
+    if [ "$GEO_COUNT" != off ] && [ "$GEO_COUNT" != 0 ]; then nft flush set ip geo_block blocked || true; fi
     [ "$GEO_COUNT" = off ] || echo "[internet-only] no country or network block configured (BLOCK_COUNTRIES, BLOCK_ASNS)" >&2
     GEO_COUNT=off; return 0
   fi
   dir=$(mktemp -d); mkdir "$dir/lists"
-  for c in $BLOCK_COUNTRIES; do
+  for c in $BLOCK_COUNTRIES_ALL; do
     url=$(printf "$GEO_URL" "$c")
     if ! curl -4 -fsS -m 60 "$url" -o "$dir/lists/cc-$c" || ! grep -qE '^[0-9]' "$dir/lists/cc-$c"; then
       echo "[internet-only] WARN: country list for $c failed to download; keeping current set (${GEO_COUNT} ranges)" >&2
       rm -rf "$dir"; return 1
     fi
   done
-  for asn in ${BLOCK_ASNS:-}; do
+  for asn in $BLOCK_ASNS_ALL; do
     url=$(printf "$ASN_URL" "$asn")
     if ! curl -4 -fsS -m 60 "$url" -o "$dir/lists/as-$asn" || ! grep -qE '^[0-9]' "$dir/lists/as-$asn"; then
       echo "[internet-only] WARN: network list for AS$asn failed to download; keeping current set (${GEO_COUNT} ranges)" >&2
@@ -138,9 +162,13 @@ refresh_geo() {
   # one transaction: the old set stays in force if this fails
   nft -f "$dir/load.nft" || { echo "[internet-only] WARN: block set load failed; keeping current set" >&2; rm -rf "$dir"; return 1; }
   GEO_COUNT=$(cat "$dir"/lists/* | grep -cE '^[0-9]')
-  echo "[internet-only] IP block loaded: ${GEO_COUNT} ranges; countries: ${BLOCK_COUNTRIES:-none}; networks: ${BLOCK_ASNS:-none}" >&2
+  echo "[internet-only] IP block loaded: ${GEO_COUNT} ranges; countries: ${BLOCK_COUNTRIES_ALL:-none}; networks: ${BLOCK_ASNS_ALL:-none}" >&2
+  [ -r "$RULES_DIR/block-countries.txt" ] && echo "[rules] country and network block applied (.env plus the console's lists)" >&2
   rm -rf "$dir"
 }
+
+apply_user_nets
+RULES_SIG=$(rules_sig)
 
 # Fail closed: the worker does not start until the country block is loaded.
 tries=0
@@ -264,5 +292,12 @@ while kill -0 "$WORKER" 2>/dev/null; do
   elapsed=$((elapsed + 10)); geo_elapsed=$((geo_elapsed + 10))
   if [ "$elapsed" -ge "$REFRESH" ]; then elapsed=0; refresh_public_ip || true; fi
   if [ "$geo_elapsed" -ge "$GEO_REFRESH" ]; then geo_elapsed=0; refresh_geo || true; fi
+  sig=$(rules_sig)
+  if [ "$sig" != "$RULES_SIG" ]; then
+    RULES_SIG="$sig"
+    echo "[rules] the console's rules changed: applying" >&2
+    apply_user_nets
+    refresh_geo || echo "[rules] WARN: country/network lists could not be downloaded; the previous block stays and it is retried at the next change or daily refresh" >&2
+  fi
 done
 wait "$WORKER"

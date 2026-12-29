@@ -125,7 +125,7 @@ $("#theme").onclick = () => {
 $("#logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
 setInterval(() => ($("#clock").textContent = new Date().toLocaleTimeString()), 1000);
 
-const TABS = ["overview", "workspaces", "processes", "falco", "clamav", "network", "services"];
+const TABS = ["overview", "workspaces", "processes", "falco", "clamav", "network", "services", "rules"];
 function setTab(t, push = true) {
   if (!TABS.includes(t)) t = "overview";
   S.tab = t;
@@ -135,13 +135,14 @@ function setTab(t, push = true) {
   document.body.classList.add("anim");                 // entrance animations only right after a tab switch
   clearTimeout(S.animT); S.animT = setTimeout(() => document.body.classList.remove("anim"), 1200);
   if (S.data) renderAll();
+  if (t === "rules" && window.loadRules) window.loadRules();
   requestAnimationFrame(() => { core.resize(); radar.resize(); });
 }
 $$(".tabs button").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 addEventListener("hashchange", () => setTab(location.hash.slice(1), false));
 addEventListener("keydown", (e) => {
   if (e.target.closest("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key >= "1" && e.key <= "7") setTab(TABS[Number(e.key) - 1]);
+  if (e.key >= "1" && e.key <= "8") setTab(TABS[Number(e.key) - 1]);
   if (e.key === "Escape") closeDrawer();
 });
 

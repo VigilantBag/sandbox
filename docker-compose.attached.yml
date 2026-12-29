@@ -113,11 +113,24 @@ services:
       # your own domain list (CODE_DNS_BLOCKLIST in the project's .env), else the shipped exfiltration list
       - ${CODE_DNS_BLOCKLIST:-./attached/dns/custom-blocklist.txt}:/app/custom-blocklist.txt:ro
       - dns_lists:/lists:ro
+      - sandbox_rules:/rules:ro            # domains blocked / allowed in the Sandbox Console (Rules tab)
     depends_on:
       code_dns_lists: {condition: service_healthy}
+      rules_init: {condition: service_completed_successfully}
     networks:
       code-attached:
         ipv4_address: 172.31.250.12
+
+  rules_init:
+    # Prepares volume sandbox_rules (rules made in the Sandbox Console) before anything reads it: every file
+    # exists (empty until the first save) and belongs to the console's uid. Runs once at each start, then exits.
+    image: python:3.12-slim
+    container_name: rules_init
+    restart: "no"
+    network_mode: none
+    command: [sh, -c, "mkdir -p /rules/falco && cd /rules && for f in block-countries.txt block-asns.txt block-nets.txt dns-block.txt dns-allow.txt edr-alert-only.txt falco/user-rules.yaml; do [ -e $$f ] || : > $$f; done && chown -R 100:101 /rules && chmod -R u+rwX,go+rX,go-w /rules"]
+    volumes:
+      - sandbox_rules:/rules
 
   code_pair_broker:
     # Mints a one-time pairing code for internet-worker when it starts with an expired bridge
@@ -225,6 +238,8 @@ services:
       - /srv/code-workspaces/tmp:/tmp
       # "release from quarantine" requests from the Sandbox Console, read once at start (read-only here)
       - console_release_requests:/release:ro
+      # blocks added in the Sandbox Console (Rules tab), checked every 10 s (read-only here)
+      - sandbox_rules:/rules:ro
     networks:
       code-attached:
         ipv4_address: 172.31.250.20
@@ -233,6 +248,7 @@ services:
       bridge_egress_gateway: {condition: service_started}
       code_dns: {condition: service_healthy}
       code_pair_broker: {condition: service_healthy}
+      rules_init: {condition: service_completed_successfully}
 
   code_mcp:
     # MCP server: run_code (offline Code API) + run_command (internet-only worker).
@@ -266,6 +282,7 @@ services:
     depends_on: [api, bridge_api]
 
 volumes:
+  sandbox_rules:
   code_mcp_tls:
   dns_lists:
   code_worker_home:

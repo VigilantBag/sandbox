@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # python -I leaves out the script's folder
 from telemetry import Telemetry  # noqa: E402
 import wsfiles  # noqa: E402
+import rules  # noqa: E402
 
 PORT = int(os.environ.get("CONSOLE_PORT", "3140"))
 # HTTPS: with a certificate and key in place the dashboard port speaks TLS only (a plain-HTTP request on it is
@@ -52,6 +53,7 @@ SECRET = hashlib.sha256(f"sandbox-console:{os.environ.get('CONSOLE_SECRET', '')}
 SESSION_S = min(int(os.environ.get("CONSOLE_SESSION_HOURS", "9600")), 9600) * 3600
 GATE_SOCK = os.environ.get("GATE_SOCKET", "/run/gate/gate.sock")
 DNS_METRICS = os.environ.get("DNS_METRICS_URL", "http://172.31.250.12:4000/metrics")
+DNS_REFRESH = os.environ.get("DNS_REFRESH_URL", DNS_METRICS.rsplit("/", 1)[0] + "/api/lists/refresh")
 WS = Path(os.environ.get("WORKSPACES_DIR", "/ws"))
 CONV = WS / "conversations"
 TEMPLATE = WS / "workspace-template"
@@ -578,6 +580,32 @@ def dns() -> dict:
     return out
 
 
+def rules_apply() -> dict:
+    """After saving: code_dns reloads its lists now (the worker and Falco pick up their files on their own)."""
+    out = {"dns": "", "firewall": "code_worker applies address and country blocks within about 10 seconds "
+                                  "(country and network lists are downloaded first)",
+           "edr": "Falco reloads its rules within a few seconds; edr_responder reads its alert-only list at every event"}
+    try:
+        req = urllib.request.Request(DNS_REFRESH, method="POST", data=b"")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out["dns"] = "code_dns reloaded its lists" if r.status < 300 else f"code_dns answered {r.status}"
+    except Exception as e:
+        out["dns"] = f"code_dns did not reload ({str(e)[:120]}); it picks the lists up at its next refresh or restart"
+    return out
+
+
+def rules_status() -> dict:
+    """What the enforcing containers last said about the rules (their own log lines)."""
+    out = {}
+    for name, pat in (("code_worker", r"\[rules\]"), ("falco", r"(?i)rules|error|loading"), ("code_dns", r"(?i)list|error")):
+        code, data = gate("GET", f"/logs?name={name}&tail=400")
+        if code == 200 and isinstance(data, dict) and isinstance(data.get("text"), str):
+            out[name] = [t[:300] for t in data["text"].splitlines() if re.search(pat, t)][-6:]
+        else:
+            out[name] = [f"no log ({data.get('error', code) if isinstance(data, dict) else code})"]
+    return out
+
+
 def edr_actions() -> list[dict]:
     out = []
     for ln in read_text(EDR_LOG).splitlines()[-40:]:
@@ -620,6 +648,7 @@ STATIC_FILES = {"/": ("index.html", "text/html; charset=utf-8"),
                 "/login.js": ("login.js", "text/javascript; charset=utf-8"),
                 "/processes.js": ("processes.js", "text/javascript; charset=utf-8"),
                 "/download.js": ("download.js", "text/javascript; charset=utf-8"),
+                "/rules.js": ("rules.js", "text/javascript; charset=utf-8"),
                 "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -694,6 +723,10 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == "/api/session":
             return self.json(200, {"ok": True})
+        if u.path == "/api/rules":
+            return self.json(200, rules.view())
+        if u.path == "/api/rules/status":
+            return self.json(200, rules_status())
         if u.path == "/api/overview":
             code, gs = gate("GET", "/state")
             return self.json(200, {
@@ -903,6 +936,17 @@ class Handler(BaseHTTPRequestHandler):
             code, data = WORKSPACES.release(wid)
             print(f"[console] release {wid[:12]} by {self.client_address[0]} -> {data}", flush=True)
             return self.json(code, data)
+        if kind == "rules":
+            try:
+                saved = rules.save(b.get("rules"))
+            except rules.RuleError as e:
+                return self.json(400, {"error": str(e)})
+            except OSError as e:
+                return self.json(500, {"error": f"could not write the rules ({e}); is the sandbox_rules volume mounted at /rules?"})
+            print(f"[console] rules saved by {self.client_address[0]}: {len(saved['firewall']['nets'])} addresses, "
+                  f"{len(saved['dns']['block'])} blocked / {len(saved['dns']['allow'])} allowed domains, "
+                  f"{len(saved['edr']['rules'])} EDR rules", flush=True)
+            return self.json(200, rules.view() | {"applied": rules_apply()})
         if kind == "scan":
             return self.json(*gate("POST", "/action?name=clamav_scan&op=restart", 90))
         if kind == "freshclam":
@@ -979,6 +1023,7 @@ def html_escape(v: str) -> str:
 
 
 def main() -> None:
+    rules.ensure_files()
     threading.Thread(target=TELE.dns_loop, daemon=True).start()
     threading.Thread(target=TELE.script_loop, daemon=True).start()
     threading.Thread(target=TELE.top_loop, daemon=True).start()

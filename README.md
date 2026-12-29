@@ -283,10 +283,32 @@ It signs its own short-lived Code API tokens with an Ed25519 key whose public ha
 `mcp-code-tools-2026-11`) is in `CODEAPI_JWT_JWKS_JSON` in `~/code-interpreter/.env`; remove
 that entry and recreate `api`/`bridge_api` to revoke it without touching LibreChat's key.
 
-Example client entry (any MCP client):
-```json
-{"type": "http", "url": "https://<host>:3120/mcp", "headers": {"Authorization": "Bearer <MCP_API_KEY>"}}
-```
+- `write_file(path, content, encoding=text|base64, overwrite)`, `read_file(path, start_line, max_lines)`,
+  `list_files(path)`, `get_file(path)`: files in and out of the `run_command` workspace for clients other
+  than LibreChat. Text up to 900 KB goes in one bridge write; binary (base64) and larger files are sent in
+  pieces and joined in the workspace (up to `FILE_MAX_BYTES`, 20 MB). `get_file` returns images inline, text
+  as text and anything else as an embedded resource (base64).
+
+### Use it from any MCP client (no LibreChat needed)
+
+The MCP server works on its own: LibreChat is one client among others. You need the Code Interpreter and this
+add-on running (see Repository; skip the `librechat/` part) and `mcp/.env`.
+
+| Client | Setup |
+|---|---|
+| Claude Code | `claude mcp add --transport http sandbox https://<host>:3120/mcp --header "Authorization: Bearer <MCP_API_KEY>" --header "X-Sandbox-Workspace: my-project"` |
+| Cursor, VS Code, Windsurf and other clients with remote MCP | `{"type": "http", "url": "https://<host>:3120/mcp", "headers": {"Authorization": "Bearer <MCP_API_KEY>", "X-Sandbox-Workspace": "my-project"}}` |
+| Clients that only start local (stdio) servers | run any Streamable-HTTP-to-stdio bridge with the URL and headers above |
+| Scripts | any MCP SDK (Python `fastmcp`, TypeScript `@modelcontextprotocol/sdk`) with the same URL and headers |
+
+- **Workspace:** `X-Sandbox-Workspace: <name>` (or `?workspace=<name>` on the URL, for clients that cannot set
+  headers) picks a named, persistent workspace; without it the client uses `default`. Each name is its own
+  private checkout, wiped after 24 h without a command like every other workspace.
+- **Certificate:** with HTTPS from your own CA the client must trust that CA (Node-based clients:
+  `NODE_EXTRA_CA_CERTS=/path/to/rootCA.pem`; Python: `SSL_CERT_FILE`).
+- **Network:** the client's address must be in `ALLOWED_CLIENT_NETS` (private networks by default).
+- `show_file` and `share_audio` need the Sandbox Console (and HyprScaylr for audio); every other tool works
+  without them.
 
 ### Per-conversation workspaces
 
@@ -369,7 +391,7 @@ conversations keep their files. Tested 2026-11-24.
 
 Dashboard at `https://<this computer>:3140` (loopback and LAN; other addresses are refused).
 Sign in with `CONSOLE_PASSWORD` from `~/code-interpreter/attached/console/.env` (generated per
-install, gitignored; change it there and run `docker restart sandbox_console`). Keys 1–7 switch tabs.
+install, gitignored; change it there and run `docker restart sandbox_console`). Keys 1–8 switch tabs.
 
 HTTPS: the certificate and key are in the `console_data` volume (`/data/tls/cert.pem`, `key.pem`, owned by
 the console's uid 100, key mode 600; `CONSOLE_TLS_CERT` / `CONSOLE_TLS_KEY`). They come from your own CA (for example mkcert);
@@ -471,6 +493,27 @@ File hashes (`console/hashes.py`; Processes tab: a process's drawer, and the "Fi
 - Kept in volume `console_data` (`hashes.json`; last 80 000 process results, 50 000 hashes).
   Nothing is looked up online. The baseline starts from the Falco history that exists, so on
   the first day everything counts as "new today".
+
+### Rules tab: your own firewall, DNS and EDR rules
+
+Tab 8 creates, edits and deletes rules on top of the fixed baseline; **Save and apply** validates them and
+writes them to the `sandbox_rules` volume (prepared by the one-shot `rules_init` service). Only the console
+writes there; every enforcing container mounts it read-only.
+
+| Rule | Enforced by | Takes effect |
+|---|---|---|
+| Block countries, networks (ASN) and public IPv4 addresses/ranges | `code_worker` (nftables sets `blocked` and `user_nets`), added to `BLOCK_COUNTRIES` / `BLOCK_ASNS` / `EXTRA_BLOCK_NETS` | within ~10 s; country and network lists are downloaded first, and a failed download keeps the previous block |
+| Block domains (and their subdomains; `*.x` = only the subdomains) | `code_dns`, deny list `console` | at once (the console asks blocky to reload) |
+| Allow a domain a DNS list blocks by mistake | `code_dns` allow lists (win over every deny list) | at once |
+| Your detections: a program runs, connects to an address or port, writes or reads under a path; then alert, or stop the worker | Falco (`falco/user-rules.yaml`, generated from fixed templates, never raw YAML) and `edr_responder` | Falco reloads in seconds |
+| Built-in detections: stop the worker / alert only / off | `edr_responder` (`edr-alert-only.txt`) and Falco (`enabled: false` overrides) | at the next event |
+
+Limits by design: private and reserved ranges are refused (already blocked, and blocking the worker's own
+network would cut it off); a range must be smaller than /4; official Falco rules can be set to alert only but
+not turned off; the telemetry rules and "Sandbox command started" stay on (the console and the workspace
+reaper depend on them). The **Applied?** panel shows what `code_worker`, Falco and `code_dns` last logged.
+After updating the repo, rebuild and recreate `sandbox_console`, `edr_responder`, `code_worker`, `code_dns`
+and `falco` once (`docker compose ... up -d --build`).
 
 ## 📡 What this stack contacts on the internet
 

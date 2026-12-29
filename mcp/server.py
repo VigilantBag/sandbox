@@ -10,6 +10,15 @@ Tools
   share_audio  -> hands a WAV from shared/out/ to HyprScaylr (HYPRSCAYLR_URL), so its listening tools can
                   hear it. The sandbox itself still cannot reach the local network; only plain WAV is
                   passed on, which HyprScaylr writes again from its samples.
+  write_file, read_file, list_files, get_file
+               -> files in and out of the run_command workspace for MCP clients other than LibreChat
+                  (Claude Code, Cursor, VS Code, scripts): text or base64 in, text pages, listings,
+                  and whole files back (images inline, other files as an embedded resource).
+
+Workspaces
+  LibreChat: one per conversation (X-LibreChat-User-Id + X-LibreChat-Conversation-Id headers).
+  Other clients: a named workspace from the X-Sandbox-Workspace header or ?workspace= on the URL,
+  else "default". Workspaces are wiped after 24 h without a command (workspace_reaper).
 
 Auth
   Clients: `Authorization: Bearer <MCP_API_KEY>` on every HTTP request.
@@ -36,7 +45,7 @@ import jwt
 import uvicorn
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers, get_http_request
-from mcp.types import ImageContent, TextContent
+from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
 from pydantic import Field
 
 API_KEY = os.environ["MCP_API_KEY"]
@@ -67,6 +76,11 @@ HANDOVER_RE = re.compile(r"^/home/librechat-code/conversations/[^/]+/([a-f0-9]{6
 HYPRSCAYLR_URL = os.environ.get("HYPRSCAYLR_URL", "").strip().rstrip("/")
 HYPRSCAYLR_API_KEY = os.environ.get("HYPRSCAYLR_API_KEY", "").strip()      # only if HyprScaylr has an api_key
 HYPRSCAYLR_CA = os.environ.get("HYPRSCAYLR_CA", "/local-ca.crt")           # CA of its certificate, when that is a local one
+# get_file / write_file: whole files through the bridge (text API, 1 MB per call), base64 in between
+FILE_MAX_BYTES = int(os.environ.get("FILE_MAX_BYTES", str(20 * 1024 * 1024)))
+B64_LINE = 1900                                  # 500 lines per bridge read (its maximum) stay under its 1 MB cap
+B64_CHUNK = 900 * 1024                           # characters per bridge write (its cap is 1 MiB)
+SCRATCH = ".sandbox-mcp"                         # helper folder in the workspace, removed after each transfer
 TO_WAV = "ffmpeg -y -i <input> -vn -ar 44100 -ac 2 -c:a pcm_s16le shared/out/<name>.wav"
 
 LANGUAGES = Literal["py", "js", "ts", "c", "cpp", "java", "php", "rs", "go", "d", "f90", "r", "bash"]
@@ -115,13 +129,58 @@ def _workspace_instance() -> tuple[str, str]:
         # LibreChat headers present but malformed: never fall back to a shared workspace
         raise ValueError("invalid LibreChat user/conversation headers; refusing to use a shared workspace")
     else:
-        # Other MCP clients (the protocol is stateless: no session id). They get their own
-        # workspace, separate from every LibreChat conversation; X-Sandbox-Workspace picks a named one.
-        name = (h.get("x-sandbox-workspace") or "default").strip()
+        # Other MCP clients (Claude Code, Cursor, scripts). They get their own workspace, separate from
+        # every LibreChat conversation; X-Sandbox-Workspace (or ?workspace= on the URL) picks a named one.
+        name = (h.get("x-sandbox-workspace") or "").strip()
+        if not name:
+            try:
+                name = (get_http_request().query_params.get("workspace") or "").strip()
+            except RuntimeError:
+                name = ""
+        name = name or "default"
         if not SAFE_ID_RE.match(name):
-            raise ValueError("X-Sandbox-Workspace must be 1-128 letters, digits, '_', '.', ':' or '-'")
+            raise ValueError("the workspace name (X-Sandbox-Workspace or ?workspace=) must be 1-128 letters, digits, '_', '.', ':' or '-'")
         key, scope = f"external:{name}", f"external workspace '{name}'"
     return hashlib.sha256(key.encode()).hexdigest(), scope
+
+
+async def _bridge(body: dict, timeout_s: float = 120.0) -> tuple[int, dict | str]:
+    """One workspace-tools request to the internet worker (execute_command, read_file, write_file, list_files)."""
+    body = {"protocolVersion": 1, "workspaceId": WORKSPACE_ID, **body}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s + 360.0, connect=10.0)) as client:
+        r = await client.post(
+            f"{BRIDGE_URL}/workspace-tools/execute",
+            json=body,
+            headers={"Authorization": f"Bearer {_token(WORKER_ID)}", "X-LibreChat-Code-Worker-ID": WORKER_ID,
+                     "X-LibreChat-Workspace-Queue-Wait-Ms": "120000", "User-Agent": "code-mcp/1.0"},
+        )
+    if r.status_code != 200:
+        return r.status_code, r.text[:2000]
+    return 200, r.json()
+
+
+def _rel(path: str) -> str:
+    """A path inside the workspace: relative, no '..', no NUL. Raises ValueError with what to send instead."""
+    p = (path or "").strip()
+    while p.startswith("./"):
+        p = p[2:]
+    p = posixpath.normpath(p or ".")
+    if p.startswith("/") or p == ".." or p.startswith("../") or "\x00" in p:
+        raise ValueError("give a path relative to the workspace, for example 'data/input.csv' (no leading '/', no '..')")
+    return p
+
+
+def _q(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+async def _sh(instance: str, command: str, timeout_s: int = 120) -> tuple[bool, str]:
+    st, d = await _bridge({"operation": "execute_command", "workspaceInstanceId": instance, "command": command,
+                           "timeoutMs": timeout_s * 1000}, timeout_s)
+    if st != 200:
+        return False, f"HTTP {st}: {d}"
+    ok = d.get("exitCode") == 0 and not d.get("timedOut")
+    return ok, ((d.get("stdout") or "") + (d.get("stderr") or "")).strip()
 
 
 def _clip(text: str) -> str:
@@ -151,7 +210,9 @@ mcp = FastMCP(
         "network). Files in the working directory persist between calls. Use it to download "
         "things, call public web APIs, pip/npm install packages, clone git repos, or run "
         "multi-step work.\n"
-        "Always print the results you need: you only see what the program writes to stdout/stderr."
+        "Always print the results you need: you only see what the program writes to stdout/stderr.\n"
+        "Files: write_file puts text or base64 into the run_command workspace, read_file and list_files look at it, "
+        "get_file brings a whole file back (images inline)."
     ),
 )
 
@@ -227,8 +288,8 @@ async def run_code(
         "DO NOT USE THIS WHEN: plain offline computation is enough. Use run_code for that.\n"
         "\n"
         "WHAT TO KNOW:\n"
-        "1. Each call runs `bash -c <command>` in this conversation's own private working directory. "
-        "FILES PERSIST between calls in the same conversation (other conversations cannot see them), "
+        "1. Each call runs `bash -c <command>` in its own private working directory (one per LibreChat conversation, or the named workspace of other MCP clients). "
+        "FILES PERSIST between calls in the same workspace (other workspaces cannot see them), "
         "but the whole workspace is DELETED after 24 hours without a command, so do not rely on it "
         "for long-term storage; "
         "shell variables, `cd` and background processes DO NOT. Chain steps "
@@ -280,25 +341,16 @@ async def run_command(
     except ValueError as e:
         return f"run_command failed: {e}"
     body: dict = {
-        "protocolVersion": 1,
         "operation": "execute_command",
-        "workspaceId": WORKSPACE_ID,
         "workspaceInstanceId": instance,
         "command": command,
         "timeoutMs": int(timeout_seconds) * 1000,
     }
     if cwd:
         body["cwd"] = cwd
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds + 360.0, connect=10.0)) as client:
-        r = await client.post(
-            f"{BRIDGE_URL}/workspace-tools/execute",
-            json=body,
-            headers={"Authorization": f"Bearer {_token(WORKER_ID)}", "X-LibreChat-Code-Worker-ID": WORKER_ID,
-                     "X-LibreChat-Workspace-Queue-Wait-Ms": "120000", "User-Agent": "code-mcp/1.0"},
-        )
-    if r.status_code != 200:
-        return f"run_command failed: HTTP {r.status_code}: {r.text[:2000]}"
-    d = r.json()
+    st, d = await _bridge(body, timeout_seconds)
+    if st != 200:
+        return f"run_command failed: HTTP {st}: {d}"
     extra = [f"timed_out: {str(bool(d.get('timedOut'))).lower()}"]
     if d.get("truncated"):
         extra.append("note: output was truncated by the sandbox")
@@ -417,6 +469,192 @@ async def share_audio(
     song = j["song"]
     return (f"Song id: {song['id']}\n{name} ({song['size'] / 1e6:.1f} MB) can now be heard. Call listen_to_song and/or analyze_song "
             "with this song id. It is a private copy: after editing the file, share it again to get a new id.")
+
+MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+        ".pdf": "application/pdf", ".zip": "application/zip", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".mp4": "video/mp4",
+        ".csv": "text/csv", ".json": "application/json", ".txt": "text/plain", ".md": "text/markdown", ".html": "text/html"}
+
+
+async def _read_bytes(instance: str, rel: str) -> bytes:
+    """A whole file from the workspace: base64 into a helper file, read back in pages through the bridge's text API."""
+    tmp = f"{SCRATCH}/{uuid.uuid4().hex}.b64"
+    ok, out = await _sh(instance, (
+        f"f={_q(rel)}; [ -f \"$f\" ] || {{ echo 'no such file'; exit 3; }}; n=$(stat -c %s -- \"$f\"); "
+        f"[ \"$n\" -le {FILE_MAX_BYTES} ] || {{ echo \"$n bytes is above the {FILE_MAX_BYTES} byte limit\"; exit 4; }}; "
+        f"mkdir -p {SCRATCH} && base64 -w {B64_LINE} -- \"$f\" > {tmp} && echo \"$n\""))
+    if not ok:
+        raise ValueError(out.splitlines()[-1] if out else "could not read the file")
+    size = int(out.split()[-1])
+    parts, line = [], 1
+    try:
+        while True:
+            st, d = await _bridge({"operation": "read_file", "workspaceInstanceId": instance, "path": tmp,
+                                   "startLine": line, "maxLines": 500})
+            if st != 200:
+                raise ValueError(f"reading failed: HTTP {st}: {d}")
+            parts.append(d.get("content") or "")
+            if not d.get("truncated"):
+                break
+            line = int(d["nextStartLine"])
+    finally:
+        await _sh(instance, f"rm -f -- {tmp}; rmdir {SCRATCH} 2>/dev/null; true")
+    data = base64.b64decode("".join("".join(parts).split()))
+    if len(data) != size:
+        raise ValueError(f"the file changed while it was read ({size} bytes, got {len(data)}); try again")
+    return data
+
+
+@mcp.tool(
+    name="write_file",
+    description=(
+        "Create or replace a file in your run_command workspace (the folder run_command works in).\n"
+        "USE THIS WHEN: you have text or a file on your side (code, data, a document) and want to use it in the sandbox.\n"
+        "- encoding='text' (default): content is written as UTF-8 text exactly as given.\n"
+        f"- encoding='base64': content is base64 and is decoded first; use it for binary files (images, archives, PDFs). "
+        f"Up to {FILE_MAX_BYTES // (1024 * 1024)} MB.\n"
+        "- path is relative to the workspace, for example 'data/input.csv'; missing folders are created.\n"
+        "RETURNS: the path and its size in bytes."
+    ),
+)
+async def write_file(
+    path: Annotated[str, Field(description="Where to write, relative to the workspace, for example 'src/main.py'.")],
+    content: Annotated[str, Field(description="The file's content: plain text, or base64 when encoding='base64'.")],
+    encoding: Annotated[Literal["text", "base64"], Field(description="'text' (default) or 'base64' for binary files.")] = "text",
+    overwrite: Annotated[bool, Field(description="Replace the file if it exists (default true). False refuses to overwrite.")] = True,
+) -> str:
+    try:
+        instance, scope = _workspace_instance()
+        rel = _rel(path)
+    except ValueError as e:
+        return f"write_file failed: {e}"
+    if encoding == "text":
+        if len(content.encode()) > B64_CHUNK:
+            content, encoding = base64.b64encode(content.encode()).decode(), "base64"
+        else:
+            parent = posixpath.dirname(rel)
+            if parent:
+                ok, out = await _sh(instance, f"mkdir -p -- {_q(parent)}")
+                if not ok:
+                    return f"write_file failed: {out}"
+            st, d = await _bridge({"operation": "write_file", "workspaceInstanceId": instance, "path": rel, "content": content,
+                                   "overwrite": overwrite})
+            if st != 200:
+                return f"write_file failed: HTTP {st}: {d}"
+            return f"Wrote {rel} ({d.get('bytesWritten', len(content.encode())):,} bytes) in {scope}."
+    b64 = "".join(content.split())
+    try:
+        raw_len = len(base64.b64decode(b64, validate=True))
+    except (ValueError, TypeError):
+        return "write_file failed: content is not valid base64."
+    if raw_len > FILE_MAX_BYTES:
+        return f"write_file failed: {raw_len:,} bytes is above the {FILE_MAX_BYTES:,} byte limit."
+    if not overwrite:
+        ok, _ = await _sh(instance, f"[ ! -e {_q(rel)} ]")
+        if not ok:
+            return f"write_file failed: {rel} exists and overwrite is false."
+    tag = uuid.uuid4().hex
+    names = []
+    try:
+        for i in range(0, len(b64), B64_CHUNK):
+            name = f"{SCRATCH}/{tag}.{len(names):05d}"
+            st, d = await _bridge({"operation": "write_file", "workspaceInstanceId": instance, "path": name,
+                                   "content": b64[i:i + B64_CHUNK], "overwrite": True})
+            if st != 200:
+                return f"write_file failed: HTTP {st}: {d}"
+            names.append(name)
+        parent = posixpath.dirname(rel) or "."
+        ok, out = await _sh(instance, f"mkdir -p -- {_q(parent)} && cat {SCRATCH}/{tag}.* | base64 -d > {_q(rel)} && stat -c %s -- {_q(rel)}")
+        if not ok:
+            return f"write_file failed: {out}"
+    finally:
+        await _sh(instance, f"rm -f -- {SCRATCH}/{tag}.*; rmdir {SCRATCH} 2>/dev/null; true")
+    return f"Wrote {rel} ({raw_len:,} bytes) in {scope}."
+
+
+@mcp.tool(
+    name="read_file",
+    description=(
+        "Read a text file from your run_command workspace, a page of lines at a time.\n"
+        "RETURNS: the lines, and when the file goes on, the start_line to ask for next. "
+        "For images or binary files use get_file instead."
+    ),
+)
+async def read_file(
+    path: Annotated[str, Field(description="File to read, relative to the workspace, for example 'results/summary.txt'.")],
+    start_line: Annotated[int, Field(ge=1, description="First line to return (1 = the beginning).")] = 1,
+    max_lines: Annotated[int, Field(ge=1, le=500, description="How many lines to return (1-500, default 200).")] = 200,
+) -> str:
+    try:
+        instance, _scope = _workspace_instance()
+        rel = _rel(path)
+    except ValueError as e:
+        return f"read_file failed: {e}"
+    st, d = await _bridge({"operation": "read_file", "workspaceInstanceId": instance, "path": rel,
+                           "startLine": start_line, "maxLines": max_lines})
+    if st != 200:
+        return f"read_file failed: HTTP {st}: {d}"
+    head = f"{rel}, lines {d.get('startLine')}-{d.get('endLine')}"
+    more = f"\n[the file goes on: call read_file with start_line={d['nextStartLine']}]" if d.get("truncated") else ""
+    return f"{head}:\n{_clip(d.get('content') or '')}{more}"
+
+
+@mcp.tool(
+    name="list_files",
+    description="List the files in your run_command workspace (or one folder of it), recursively. RETURNS: one path per line.",
+)
+async def list_files(
+    path: Annotated[str, Field(description="Folder to list, relative to the workspace. Empty = the whole workspace.")] = "",
+    max_results: Annotated[int, Field(ge=1, le=1000, description="Most paths to return (default 200).")] = 200,
+) -> str:
+    try:
+        instance, scope = _workspace_instance()
+        body = {"operation": "list_files", "workspaceInstanceId": instance, "maxResults": max_results}
+        if (path or "").strip() not in ("", ".", "./"):
+            body["path"] = _rel(path)
+    except ValueError as e:
+        return f"list_files failed: {e}"
+    st, d = await _bridge(body)
+    if st != 200:
+        return f"list_files failed: HTTP {st}: {d}"
+    paths = [p for p in d.get("paths") or [] if not p.startswith(SCRATCH + "/")]
+    if not paths:
+        return f"No files in {scope}" + (f" under {body['path']}." if "path" in body else ".")
+    tail = "\n[more files: list a sub-folder, or raise max_results]" if d.get("truncated") else ""
+    return "\n".join(paths) + tail
+
+
+@mcp.tool(
+    name="get_file",
+    description=(
+        "Bring a whole file from your run_command workspace back to you: text files as text, images (PNG, JPEG, GIF, WebP) "
+        f"shown inline, any other file as an embedded resource (base64). Up to {FILE_MAX_BYTES // (1024 * 1024)} MB.\n"
+        "USE THIS WHEN: you made a file in the sandbox (a chart, a report, a download) and need it on your side. "
+        "For long text files read_file pages through them more cheaply."
+    ),
+)
+async def get_file(
+    path: Annotated[str, Field(description="File to fetch, relative to the workspace, for example 'out/chart.png'.")],
+) -> list:
+    try:
+        instance, _scope = _workspace_instance()
+        rel = _rel(path)
+        data = await _read_bytes(instance, rel)
+    except ValueError as e:
+        return [TextContent(type="text", text=f"get_file failed: {e}")]
+    mime = MIME.get(posixpath.splitext(rel)[1].lower(), "application/octet-stream")
+    name = posixpath.basename(rel)
+    if mime in INLINE_IMAGES and len(data) <= INLINE_IMAGE_MAX_BYTES:
+        return [ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType=mime),
+                TextContent(type="text", text=f"{rel} ({len(data):,} bytes, {mime}).")]
+    if mime.startswith("text/") or mime == "application/json" or mime == "application/octet-stream":
+        try:
+            text = data.decode("utf-8")
+            return [TextContent(type="text", text=f"{rel} ({len(data):,} bytes):\n{_clip(text)}")]
+        except UnicodeDecodeError:
+            pass
+    return [EmbeddedResource(type="resource", resource=BlobResourceContents(
+                uri=f"sandbox://workspace/{rel}", mimeType=mime, blob=base64.b64encode(data).decode())),
+            TextContent(type="text", text=f"{name} ({len(data):,} bytes, {mime}) is attached as an embedded resource.")]
 
 
 def _client_allowed(scope) -> bool:

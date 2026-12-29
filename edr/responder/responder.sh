@@ -7,6 +7,7 @@ set -u
 TARGET="${TARGET_CONTAINER:-code_worker}"
 KILL_RULES="${KILL_RULES:-Redirect STDOUT/STDIN to Network Connection in Container|Linux Kernel Module Injection Detected|Detect release_agent File Container Escapes|PTRACE attached to process|Fileless execution via memfd_create|Execution from /dev/shm|Netcat Remote Code Execution in Container|Packet socket created in container|Debugfs Launched in Privileged Container}"
 LOG=/var/log/edr/actions.log
+ALERT_ONLY="${ALERT_ONLY_FILE:-/rules/edr-alert-only.txt}"
 mkdir -p /var/log/edr
 
 stop_target() {
@@ -27,6 +28,12 @@ follow /var/log/falco/events.json | while IFS= read -r line; do
     ( ((.tags // []) | index("librechat_sandbox_kill") != null)
       or (.rule as $r | ($kr | split("|") | index($r)) != null)
       or (.priority | IN("Critical","Alert","Emergency")) )' >/dev/null 2>&1 || continue
+  # rules the user set to "alert only" in the Sandbox Console (Rules tab); read at every event, so changes apply at once
+  rule=$(printf '%s' "$line" | jq -r '.rule // ""' 2>/dev/null)
+  if [ -n "$rule" ] && [ -r "$ALERT_ONLY" ] && grep -Fxq -- "$rule" "$ALERT_ONLY"; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ALERT-ONLY ${TARGET} rule: ${rule} (set to alert only in the Sandbox Console; not stopped)" | tee -a "$LOG"
+    continue
+  fi
   stop_target "falco: $(printf '%s' "$line" | jq -r '.rule + " :: " + .output' 2>/dev/null | cut -c1-400)"
 done &
 
