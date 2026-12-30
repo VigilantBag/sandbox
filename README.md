@@ -542,7 +542,7 @@ No accounts and no telemetry. Downloads only, except where noted:
 ## 💜 Support
 
 Sandbox is free and open source. If it is useful to you, you can support its development on
-[Polar](https://polar.sh/vbn-technologies-llc), once or monthly.
+[Polar](https://buy.polar.sh/polar_cl_nwHAPr6Rolg9W1MFv2WZniqkHYksnEW7FiTH61uBZLv), once or monthly.
 
 ## 🤝 Contributing and security
 
