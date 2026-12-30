@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: pip install ruff pyyaml shellcheck-py
+      - name: Python
+        run: ruff check --select F,E9 --line-length 130 .
+      - name: Shell scripts
+        run: |
+          for f in $(git ls-files '*.sh'); do bash -n "$f"; done
+          shellcheck -S error $(git ls-files '*.sh')
+      - name: JavaScript
+        run: for f in $(git ls-files '*.js' '*.cjs'); do node --check "$f"; done
+      - name: JSON and YAML (the Compose files are checked by docker compose below)
+        run: |
+          python - <<'PY'
+          import json, subprocess, yaml
+          ls = lambda *p: subprocess.run(["git", "ls-files", *p], capture_output=True, text=True, check=True).stdout.split()
+          for f in ls("*.json"):
+              json.load(open(f))
+          for f in ls("*.yml", "*.yaml"):
+              if "docker-compose" not in f:
+                  list(yaml.safe_load_all(open(f)))
+          PY
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: attached
+      - name: Code Interpreter at the pinned commit, with the patch
+        run: |
+          git clone -q https://github.com/LibreChat-AI/code-interpreter.git upstream
+          git -C upstream checkout -q "$(cat attached/upstream/COMMIT)"
+          mv attached upstream/attached
+          cd upstream
+          git apply --check attached/upstream/code-interpreter.patch
+          git apply attached/upstream/code-interpreter.patch
+      - name: Compose files are valid together
+        working-directory: upstream
+        run: |
+          touch .env attached/console/.env attached/mcp/.env attached/pair-broker/.env   # install.sh writes these
+          docker compose -f docker-compose.yaml -f attached/docker-compose.attached.yml -f attached/docker-compose.edr.yml config -q
+      - name: Falco accepts the rules
+        working-directory: upstream/attached
+        run: |
+          img=$(grep -oE 'falcosecurity/falco:[0-9.]+' docker-compose.edr.yml | head -1)
+          docker run --rm -v "$PWD/edr/falco/rules.d:/r:ro" \
+            -v "$PWD/edr/falco/zz-librechat.yaml:/etc/falco/config.d/zz-librechat.yaml:ro" \
+            --entrypoint sh "$img" -c 'falco -V /etc/falco/falco_rules.yaml $(for f in /r/*.yaml; do printf -- "-V %s " "$f"; done)'
+      - name: Add-on images build
+        working-directory: upstream/attached
+        run: for d in console mcp edr/responder reaper; do docker build -q -t "ci-$(basename $d)" "$d"; done
