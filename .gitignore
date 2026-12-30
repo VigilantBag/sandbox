@@ -10,3 +10,6 @@ __pycache__/
 .ruff_cache/
 *.bak*
 dns/local-blocklist.txt
+# made by install.sh: the local certificate authority and the lines for LibreChat
+tls/
+librechat/librechat.env.generated

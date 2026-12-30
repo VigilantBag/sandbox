@@ -34,7 +34,9 @@ services:
   falco:
     image: falcosecurity/falco:0.45.2
     container_name: falco
-    restart: unless-stopped
+    # always, not unless-stopped: Docker marks a container that exits by itself while the daemon shuts down as
+    # stopped by hand and does not start it at boot (seen on Ubuntu 24.04, Docker 29): the EDR would stay off
+    restart: always
     # modern eBPF probe, least-privileged mode (no full --privileged)
     cap_drop: [ALL]
     cap_add: [BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE, SYS_ADMIN]
@@ -61,7 +63,7 @@ services:
   falcoctl:
     image: falcosecurity/falcoctl:0.14.3
     container_name: falcoctl
-    restart: unless-stopped
+    restart: always
     user: "0"
     command: [artifact, follow, "falco-rules:5", --rulesfiles-dir, /rules, --allowed-types, rulesfile,
               --every, 6h, --falco-versions, "http://falco:8765/versions"]
@@ -76,7 +78,7 @@ services:
     build: ./attached/edr/responder
     image: edr-responder:1
     container_name: edr_responder
-    restart: unless-stopped
+    restart: always
     network_mode: none
     read_only: true
     cap_drop: [ALL]

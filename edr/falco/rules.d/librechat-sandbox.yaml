@@ -23,12 +23,18 @@
   priority: CRITICAL
   tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]
 
+# Where distributions install the host's OCI runtime: Docker's own packages /usr/bin/runc, Ubuntu's and Debian's docker.io
+# /usr/sbin/runc. The worker image has none of these files (and its root is read-only), so a sandboxed command cannot
+# run a program at one of these paths.
+- list: host_container_runtimes
+  items: [/usr/bin/runc, /usr/sbin/runc, /usr/local/bin/runc, /usr/local/sbin/runc, /usr/bin/crun, /usr/sbin/crun]
+
 - rule: Sandbox namespace or mount change outside bubblewrap
-  desc: setns/unshare/mount/pivot_root by anything other than the sandbox builder (escape technique). The host container runtime (/usr/bin/runc, used by docker exec and container start) is exempt by executable path.
+  desc: setns/unshare/mount/pivot_root by anything other than the sandbox builder (escape technique). The host container runtime (runc or crun, used by docker exec and container start) is exempt by executable path.
   condition: >
     evt.type in (setns, unshare, mount, pivot_root, umount2) and code_worker
     and not proc.name in (sandbox_builder_procs) and not proc.pname in (sandbox_builder_procs)
-    and not (proc.exepath = /usr/bin/runc and proc.pexepath = /usr/bin/runc)
+    and not (proc.exepath in (host_container_runtimes) and proc.pexepath in (host_container_runtimes))
   output: Namespace/mount syscall outside bubblewrap in code sandbox (evt=%evt.type proc=%proc.name exe=%proc.exepath parent=%proc.pname pexe=%proc.pexepath cmd=%proc.cmdline res=%evt.res pid=%proc.pid ppid=%proc.ppid container=%container.name)
   priority: CRITICAL
   tags: [librechat_sandbox_kill, container, mitre_privilege_escalation]

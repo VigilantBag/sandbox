@@ -1,8 +1,8 @@
 diff --git a/api/Dockerfile b/api/Dockerfile
-index d630c54..1c98320 100644
+index 9a8254b..e1dd46d 100644
 --- a/api/Dockerfile
 +++ b/api/Dockerfile
-@@ -181,6 +181,8 @@ RUN chmod +x ./entrypoint.sh /usr/local/bin/codeapi-hosted-app-launcher
+@@ -183,6 +183,8 @@ RUN chmod +x ./entrypoint.sh /usr/local/bin/codeapi-hosted-app-launcher
  # Inbound traffic defaults to port 8080; lifecycle/build hooks are served
  # by the same app at /aws/lambda-microvms/runtime/v1/*.
  # ============================================================================
@@ -12,7 +12,7 @@ index d630c54..1c98320 100644
  
  COPY --from=package-builder /pkgs /pkgs
 diff --git a/docker-compose.yaml b/docker-compose.yaml
-index db517b4..ddfd01c 100644
+index 6dd1c70..596374e 100644
 --- a/docker-compose.yaml
 +++ b/docker-compose.yaml
 @@ -5,9 +5,11 @@ services:
@@ -27,7 +27,7 @@ index db517b4..ddfd01c 100644
              - LOCAL_MODE=${LOCAL_MODE:-true}
              - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
              - CODEAPI_BRIDGE_TOKEN=${CODEAPI_BRIDGE_TOKEN:-}
-@@ -63,7 +65,9 @@ services:
+@@ -66,7 +68,9 @@ services:
              dockerfile: service/Dockerfile
              target: worker
          container_name: service-worker
@@ -37,20 +37,20 @@ index db517b4..ddfd01c 100644
              - LOCAL_MODE=${LOCAL_MODE:-true}
              - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
              - CODEAPI_BRIDGE_TOKEN=${CODEAPI_BRIDGE_TOKEN:-}
-@@ -107,10 +111,12 @@ services:
+@@ -112,10 +116,12 @@ services:
              dockerfile: service/Dockerfile.egress-gateway
              target: production
          container_name: egress_gateway
 +        restart: unless-stopped
          ports:
-             - 3190:3190
+             - 127.0.0.1:3190:3190
          environment:
              - SERVICE_NAME=egress-gateway
 +            - JOB_TIMEOUT=${JOB_TIMEOUT:-1860000}
              - CODEAPI_HARDENED_SANDBOX_MODE=${CODEAPI_HARDENED_SANDBOX_MODE:-true}
              - CODEAPI_EGRESS_LEDGER_REQUIRED=${CODEAPI_EGRESS_LEDGER_REQUIRED:-true}
              - EGRESS_GATEWAY_PORT=3190
-@@ -133,9 +139,10 @@ services:
+@@ -138,9 +144,10 @@ services:
              dockerfile: service/Dockerfile.tool-call-server
              target: production
          container_name: tool_call_server
@@ -62,7 +62,7 @@ index db517b4..ddfd01c 100644
              - TOOL_CALL_SESSION_EXPIRY=600
              - REDIS_HOST=redis
              - REDIS_PORT=6379
-@@ -175,8 +182,8 @@ services:
+@@ -180,8 +187,8 @@ services:
              - SANDBOX_JOB_GID_BASE=${SANDBOX_JOB_GID_BASE:-200000}
              - SANDBOX_JOB_UID_COUNT=${SANDBOX_JOB_UID_COUNT:-}
              - SANDBOX_WORKSPACE_REAPER_MAX_AGE_SECONDS=${SANDBOX_WORKSPACE_REAPER_MAX_AGE_SECONDS:-3600}
@@ -73,12 +73,30 @@ index db517b4..ddfd01c 100644
              - SANDBOX_COMPILE_TIMEOUT=30000
              - LAUNCHER_VCPUS=2
              - LAUNCHER_RAM_MIB=2048
-@@ -234,7 +241,7 @@ services:
+@@ -211,6 +218,7 @@ services:
+             dockerfile: service/Dockerfile
+             target: production
+         container_name: file_server
++        restart: unless-stopped
+         ports:
+             - 127.0.0.1:${CODEAPI_FILE_SERVER_PORT:-13000}:3000
+         environment:
+@@ -232,6 +240,7 @@ services:
+     redis:
+         image: redis:7-alpine
+         container_name: redis
++        restart: unless-stopped
+         command: ["redis-server", "--requirepass", "${CODEAPI_REDIS_PASSWORD:-localdev}", "--appendonly", "yes"]
+         ports:
+             - 127.0.0.1:${CODEAPI_REDIS_PORT:-16379}:6379
+@@ -239,8 +248,9 @@ services:
              - redis_data:/data
  
      minio:
 -        image: quay.io/minio/minio
 +        image: cgr.dev/chainguard/minio:latest
          container_name: minio
++        restart: unless-stopped
          ports:
-             - ${CODEAPI_MINIO_PORT:-19000}:9000
+             - 127.0.0.1:${CODEAPI_MINIO_PORT:-19000}:9000
+             - 127.0.0.1:${CODEAPI_MINIO_CONSOLE_PORT:-19001}:9001

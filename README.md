@@ -50,18 +50,28 @@ https://github.com/LibreChat-AI/code-interpreter), which is not included. It mus
 ```bash
 git clone https://github.com/LibreChat-AI/code-interpreter.git ~/code-interpreter
 cd ~/code-interpreter
-git checkout "$(cat attached/upstream/COMMIT 2>/dev/null || echo c854ab5f37c656e88e6e4ad8b834cc8d17659151)"
 git clone <this repository> attached
-git apply attached/upstream/code-interpreter.patch     # restart policies and the 31-minute job timeout
-echo attached/ >> .git/info/exclude
+git checkout "$(cat attached/upstream/COMMIT)"
+attached/install.sh            # everything else; --help for options
 ```
 
+`install.sh` (Ubuntu 24.04 tested; safe to run again) checks Docker, Compose, AppArmor and KVM; applies
+`upstream/code-interpreter.patch` (restart policies and the 31-minute job timeout); generates every secret below;
+creates the XFS workspace disk (`/var/lib/code-workspaces.xfs`, mounted at `/srv/code-workspaces`, in `/etc/fstab`);
+loads the AppArmor profile; builds the images (the first build takes a long time, the sandbox runner compiles its
+language runtimes); makes a private certificate authority (`attached/tls/ca.crt`, trust it in browsers and MCP
+clients; `--no-tls` for plain HTTP) and starts everything (`--no-edr` leaves out Falco, ClamAV, the kill switch and
+the console). At the end it prints the MCP address and where the console password is.
+
 `upstream/COMMIT` is the Code Interpreter commit this add-on is tested with, and
-`upstream/code-interpreter.patch` the small change it needs there. Not in git, by design:
+`upstream/code-interpreter.patch` the small change it needs there. Not in git, by design (`install.sh` makes them):
 
 - `mcp/.env`: `MCP_API_KEY`, `MCP_JWT_KID`, `MCP_JWT_PRIVATE_KEY_PEM` (the public half is in
   `CODEAPI_JWT_JWKS_JSON` in `~/code-interpreter/.env`)
 - `pair-broker/.env`: `PAIR_BROKER_SECRET` (any random string; mode 600)
+- `console/.env`: `CONSOLE_PASSWORD`, `CONSOLE_SECRET`, `CONSOLE_FILE_TOKEN` (the same as in `mcp/.env`),
+  `CONSOLE_TLS_HOSTS`, `CONSOLE_PUBLIC_URL`
+- `librechat/librechat.env.generated`: the lines for LibreChat's `.env` (its signing key for the Code API and the bridge token)
 
 The LibreChat side goes into your LibreChat folder; `librechat/` has the files and snippets:
 `code-bridge-relay.cjs` and `start-librechat.sh` (copy them next to LibreChat's `deploy-compose.yml`),
@@ -219,7 +229,8 @@ Then update the image tag in `docker-compose.attached.yml`.
 **Current version: 7454798 (2026-12-27).** The four bridge images (`code-interpreter-api`, `-service-worker`,
 `-egress_gateway`, `librechat-code-worker-internet`) carry that tag; the stateless Code API and the file server keep
 their older images. From this version chat uploads are copied into `.librechat/attachments/` of the workspace
-(`import_file`). The upstream checkout itself is still at c854ab5: build new images from a separate clone.
+(`import_file`). `install.sh` builds and tags these images from the checkout at `upstream/COMMIT`; an install made before
+it (checkout at c854ab5) keeps its checkout and builds new images from a separate clone.
 Swap in this order, with no command running: stop `code_worker`, wait until the bridge reports it offline, recreate
 the bridge services, then start the worker. A command sent while the old registration is still live blocks the
 new worker until that command's deadline passes. All three compose files are needed, the third being
