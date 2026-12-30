@@ -219,7 +219,7 @@ if [ "${1:-}" = run ] && [ -n "$BROKER_SECRET" ]; then
     if [ -n "$code" ] && as_worker node /app/dist/cli.js pair "${LIBRECHAT_CODE_URL:?}" "$code" --worker-id "$LIBRECHAT_CODE_WORKER_ID" >&2; then
       echo "[auto-repair] re-paired" >&2
     else
-      echo "[auto-repair] FAILED; the worker will report the expired credential (see README: Re-pair)" >&2
+      echo "[auto-repair] FAILED; the worker will report the expired credential (see docs/REFERENCE.md: Re-pair by hand)" >&2
     fi
   else
     echo "[auto-repair] bridge credential still valid until $exp" >&2

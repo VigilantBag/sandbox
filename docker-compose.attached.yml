@@ -213,7 +213,7 @@ services:
       WORKSPACE_TEMPLATE: /home/librechat-code/workspace-template
       CONVERSATION_ROOT: /home/librechat-code/conversations
       ALLOW_UDP: 172.31.250.12:53
-      # Optional IP blocks on top of the LAN block (see README, "Country and network blocks"); set them in
+      # Optional IP blocks on top of the LAN block (see docs/REFERENCE.md, "More egress controls"); set them in
       # the project's .env. BLOCK_COUNTRIES: ISO codes (RIR registration); BLOCK_ASNS: network numbers;
       # EXTRA_BLOCK_NETS: fixed IPv4 ranges. Empty = no such block.
       BLOCK_COUNTRIES: ${BLOCK_COUNTRIES:-}
