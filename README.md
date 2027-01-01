@@ -74,11 +74,9 @@ console's Falco tab, start the worker from Services, then release the workspace 
 [docs/REFERENCE.md](docs/REFERENCE.md): every component, setting, network rule and procedure (operating, updating,
 removing, rules, what the stack contacts online).
 
-## Support, contributing, licence
+## Contributing, licence
 
-Free and open source. Support development on
-[Polar](https://buy.polar.sh/polar_cl_nwHAPr6Rolg9W1MFv2WZniqkHYksnEW7FiTH61uBZLv). See
-[CONTRIBUTING.md](CONTRIBUTING.md); report vulnerabilities as in [SECURITY.md](SECURITY.md).
+Free and open source. See [CONTRIBUTING.md](CONTRIBUTING.md); report vulnerabilities as in [SECURITY.md](SECURITY.md).
 
 Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)), © 2026 VBN Technologies LLC. Builds on
 [LibreChat Code Interpreter](https://github.com/LibreChat-AI/code-interpreter) (Apache-2.0), installed separately; not
